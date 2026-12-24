@@ -14,11 +14,12 @@ import java.io.File
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
 
-private const val BARS = 90
+private const val BARS = 720
+private const val SHOWN = 60
 
 /** Decodes the song once and saves how loud each slice of it is. Call off the main thread. */
 private fun levels(c: Context, uri: String): FloatArray {
-    val cache = File(c.filesDir, "wave${uri.hashCode()}")
+    val cache = File(c.filesDir, "wave720_${uri.hashCode()}")
     if (cache.exists()) return cache.readText().split(",").map { it.toFloat() }.toFloatArray()
     val sum = FloatArray(BARS)
     val count = IntArray(BARS)
@@ -96,17 +97,24 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
         }
     }
 
+    /** Loudness (0 to 1) at the playing point. */
+    fun level() = data[(progress * (BARS - 1)).toInt().coerceIn(0, BARS - 1)]
+
     override fun onDraw(canvas: Canvas) {
-        val step = width / BARS.toFloat()
-        val now = (progress * BARS).toInt()
-        for (i in 0 until BARS) {
-            // the bars at the playing point swell a little
-            val swell = if (Math.abs(i - now) <= 1) 1.25f else 1f
-            val half = minOf(height / 2f, step / 2 + data[i] * data[i] * height * 0.45f * swell)
-            paint.color = if (i <= now) accent else Color.argb(90, 255, 255, 255)
-            val left = i * step + step * 0.2f
-            canvas.drawRoundRect(left, height / 2f - half, left + step * 0.6f, height / 2f + half, step, step, paint)
+        val pad = height * 0.16f
+        val step = (width - 2 * pad) / SHOWN
+        val per = BARS / SHOWN
+        val ball = pad + progress * (width - 2 * pad)
+        for (i in 0 until SHOWN) {
+            var loud = 0f
+            for (k in 0 until per) loud += data[i * per + k] / per
+            val half = minOf(height * 0.42f, step / 3 + loud * loud * height * 0.42f)
+            val x = pad + i * step + step * 0.2f
+            paint.color = if (x <= ball) accent else Color.argb(90, 255, 255, 255)
+            canvas.drawRoundRect(x, height / 2f - half, x + step * 0.55f, height / 2f + half, step, step, paint)
         }
+        paint.color = Color.WHITE
+        canvas.drawCircle(ball, height / 2f, pad, paint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -115,5 +123,33 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
         progress = at
         if (event.action == MotionEvent.ACTION_UP) onSeek(at)
         return true
+    }
+}
+
+/** Flowing waves that swell and settle with the song's loudness. */
+class FlowWave(context: Context, private val accent: Int, private val level: () -> Float, private val playing: () -> Boolean) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val path = android.graphics.Path()
+    private var phase = 0f
+    private var strength = 0f
+
+    override fun onDraw(canvas: Canvas) {
+        strength += ((if (playing()) level() else 0f) - strength) * 0.12f
+        if (playing()) phase += 0.09f + strength * 0.12f
+        for (layer in 0 until 3) {
+            paint.color = accent
+            paint.alpha = 255 - layer * 85
+            paint.strokeWidth = (3 - layer) * resources.displayMetrics.density
+            path.reset()
+            for (i in 0..60) {
+                val t = i / 60f
+                val envelope = Math.sin(Math.PI * t).toFloat()
+                val y = height / 2f + Math.sin(t * (9.0 + layer * 4) + phase * (1 + layer * 0.5)).toFloat() *
+                    envelope * (2f + strength * height * 0.45f) / (1 + layer * 0.4f)
+                if (i == 0) path.moveTo(0f, y) else path.lineTo(t * width, y)
+            }
+            canvas.drawPath(path, paint)
+        }
+        postInvalidateDelayed(33)
     }
 }

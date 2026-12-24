@@ -180,6 +180,37 @@ class MainActivity : Activity() {
         root.addView(nav)
         setContentView(root)
 
+        var downX = 0f
+        var downY = 0f
+        var swiped: View? = null
+        var index = -1
+        list.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x; downY = e.y; swiped = null
+                    index = list.pointToPosition(e.x.toInt(), e.y.toInt())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.x - downX
+                    if (swiped == null && folders == null && index >= 0 && dx > dp(24) && dx > 2 * Math.abs(e.y - downY)) {
+                        swiped = list.getChildAt(index - list.firstVisiblePosition)
+                        // stop the list treating this as a tap, hold or scroll
+                        val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
+                        view.onTouchEvent(cancel); cancel.recycle()
+                        view.parent.requestDisallowInterceptTouchEvent(true)
+                    }
+                    swiped?.let {
+                        it.translationX = dx.coerceIn(0f, dp(130).toFloat())
+                        it.setBackgroundColor(if (dx > dp(90)) Color.argb(110, Color.red(GREEN), Color.green(GREEN), Color.blue(GREEN)) else CARD)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> swiped?.let {
+                    if (e.actionMasked == MotionEvent.ACTION_UP && e.x - downX > dp(90) && index < shown.size) playNext(shown[index])
+                    it.animate().translationX(0f).setDuration(180).withEndAction { it.background = null }
+                }
+            }
+            swiped != null
+        }
         list.setOnItemClickListener { _, _, i, _ ->
             val names = folders
             if (names == null) play(i) else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
@@ -578,7 +609,7 @@ class MainActivity : Activity() {
         topBar.addView(chip("Queue") { showQueue() })
         page.addView(topBar)
 
-        val side = minOf(resources.displayMetrics.widthPixels - dp(48), resources.displayMetrics.heightPixels * 45 / 100)
+        val side = minOf(resources.displayMetrics.widthPixels - dp(48), resources.displayMetrics.heightPixels * 38 / 100)
         val art = ImageView(this)
         val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroller = ScrollView(this).apply { addView(words); visibility = View.GONE; isVerticalFadingEdgeEnabled = true }
@@ -639,6 +670,7 @@ class MainActivity : Activity() {
         page.addView(pills, -1, -2)
 
         val bar = WaveBar(this, GREEN) { if (p.duration > 0) p.seekTo((it * p.duration).toLong()) }
+        page.addView(FlowWave(this, GREEN, { bar.level() }, { p.isPlaying }), -1, dp(44))
         page.addView(bar, -1, dp(56))
         val elapsed = label("0:00", 12f, Color.LTGRAY)
         val total = label("0:00", 12f, Color.LTGRAY).apply { gravity = Gravity.END }
@@ -845,6 +877,8 @@ class MainActivity : Activity() {
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
         }
+        box.addView(View(this).apply { background = GradientDrawable().apply { setColor(Color.GRAY); cornerRadius = dp(3).toFloat() } },
+            LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(14) })
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(12)) }
         val art = ImageView(this)
         cover(art, song.optString("art"))
@@ -856,10 +890,11 @@ class MainActivity : Activity() {
         fun fresh() = Library.songs(this).find { it.getString("uri") == uri } ?: song
         fun row(picture: String, text: String, color: Int = Color.WHITE, onTap: () -> Unit) =
             box.addView(label(text, 16f, color) { sheet.dismiss(); onTap() }.apply {
-                val d = icon(picture, color).apply { setBounds(0, 0, dp(20), dp(20)) }
+                val d = icon(picture, if (color == Color.WHITE) GREEN else color).apply { setBounds(0, 0, dp(20), dp(20)) }
                 setCompoundDrawables(d, null, null, null); compoundDrawablePadding = dp(18)
-                setPadding(dp(4), dp(13), dp(4), dp(13))
-            }, -1, -2)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = GradientDrawable().apply { setColor(Color.argb(18, 255, 255, 255)); cornerRadius = dp(16).toFloat() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         fun flag(key: String) {
             val s = fresh()
             Library.save(this, s.put(key, 1 - s.optInt(key)).put("disliked", 0))
