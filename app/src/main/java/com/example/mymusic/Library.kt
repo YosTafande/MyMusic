@@ -141,16 +141,45 @@ object Library {
     }
 
     /** Looks up details on iTunes and lyrics on LRCLIB. Call off the main thread. */
-    private fun search(term: String) = JSONObject(URL("https://itunes.apple.com/search?entity=song&limit=1&term=" +
-        Uri.encode(term)).readText()).getJSONArray("results")
+    private fun words(s: String) = s.lowercase().split(Regex("""[^\p{L}\p{M}\p{N}]+"""))
+        .filter { it.length > 1 && it !in listOf("official", "video", "audio", "lyrics", "feat", "ft", "music") }.toSet()
 
+    private fun overlap(name: String, query: Set<String>) =
+        words(name).let { w -> if (w.isEmpty()) 0.0 else w.count { it in query }.toDouble() / w.size }
+
+    private fun closeLength(t: JSONObject, song: JSONObject) =
+        song.optInt("seconds") > 0 && Math.abs(t.optLong("trackTimeMillis") / 1000 - song.optInt("seconds")) <= 3
+
+    private fun score(t: JSONObject, song: JSONObject): Double {
+        val q = words(song.getString("query"))
+        return 3 * overlap(t.optString("trackName"), q) + 2 * overlap(t.optString("artistName"), q) +
+            if (closeLength(t, song)) 2 else 0
+    }
+
+    /** Possible matches, best first. */
+    fun candidates(song: JSONObject): List<JSONObject> {
+        fun search(term: String): List<JSONObject> {
+            val r = JSONObject(URL("https://itunes.apple.com/search?entity=song&limit=10&term=" +
+                Uri.encode(term)).readText()).getJSONArray("results")
+            return List(r.length()) { r.getJSONObject(it) }
+        }
+        return try {
+            val query = song.getString("query")
+            search(query).ifEmpty {
+                search(query.replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim())
+            }.sortedByDescending { score(it, song) }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    /** Only accepts a result that resembles the file; otherwise the file's own name is kept. */
     fun match(song: JSONObject) {
+        val best = candidates(song).firstOrNull() ?: return
+        val titleFits = overlap(best.optString("trackName"), words(song.getString("query"))) >= 0.6
+        if (titleFits || closeLength(best, song)) apply(song, best)
+    }
+
+    fun apply(song: JSONObject, t: JSONObject) {
         try {
-            var r = search(song.getString("query"))
-            if (r.length() == 0) r = search(song.getString("query")
-                .replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim())
-            if (r.length() == 0) return
-            val t = r.getJSONObject(0)
             song.put("title", t.getString("trackName")).put("artist", t.getString("artistName"))
                 .put("album", t.optString("collectionName")).put("genre", t.optString("primaryGenreName"))
                 .put("art", t.optString("artworkUrl100").replace("100x100", "600x600"))

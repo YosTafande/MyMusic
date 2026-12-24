@@ -12,6 +12,18 @@ import com.google.common.util.concurrent.Futures
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
+    companion object {
+        private val timer = android.os.Handler(android.os.Looper.getMainLooper())
+        private var running: ExoPlayer? = null
+        private val stop = Runnable { running?.pause() }
+        fun sleep(minutes: Int) {
+            timer.removeCallbacks(stop)
+            // -1 means stop when the current song ends
+            running?.pauseAtEndOfMediaItems = minutes == -1
+            if (minutes > 0) timer.postDelayed(stop, minutes * 60000L)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         val player = ExoPlayer.Builder(this)
@@ -19,7 +31,12 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
             .build()
+        running = player
         player.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // the timer is used up once it has stopped the music
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) player.pauseAtEndOfMediaItems = false
+            }
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 val id = old.mediaItem?.mediaId ?: return
                 if (old.mediaItemIndex == new.mediaItemIndex) return
@@ -39,6 +56,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         session?.run { player.release(); release() }
         session = null
+        running = null
         super.onDestroy()
     }
 }

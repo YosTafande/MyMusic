@@ -3,6 +3,7 @@ package com.example.mymusic
 import android.app.*
 import android.content.*
 import android.graphics.*
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.*
@@ -96,6 +97,7 @@ class MainActivity : Activity() {
             }.show()
         }
         chips.addView(mood)
+        chips.addView(chip("♥ Liked") { show(Library.songs(this).filter { it.optInt("liked") == 1 }) })
         chips.addView(chip("+ Add") { pick() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
@@ -238,18 +240,98 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Player icons drawn on a 24x24 grid, so no image files are needed. */
+    private fun icon(name: String, color: Int = Color.WHITE) = object : Drawable() {
+        override fun draw(canvas: Canvas) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = 2f }
+            canvas.save()
+            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+            fun shape(vararg v: Float) {
+                val path = Path().apply { moveTo(v[0], v[1]); for (i in 2 until v.size step 2) lineTo(v[i], v[i + 1]); close() }
+                canvas.drawPath(path, p)
+            }
+            fun line(a: Float, b: Float, c: Float, d: Float) = canvas.drawLine(a, b, c, d, p)
+            when (name) {
+                "play" -> shape(7f, 4f, 20f, 12f, 7f, 20f)
+                "pause" -> { canvas.drawRect(6f, 4f, 10f, 20f, p); canvas.drawRect(14f, 4f, 18f, 20f, p) }
+                "next" -> { shape(5f, 5f, 16f, 12f, 5f, 19f); canvas.drawRect(16f, 5f, 19f, 19f, p) }
+                "prev" -> { shape(19f, 5f, 8f, 12f, 19f, 19f); canvas.drawRect(5f, 5f, 8f, 19f, p) }
+                "shuffle" -> {
+                    line(3f, 7f, 8f, 7f); line(8f, 7f, 15f, 17f); line(15f, 17f, 18f, 17f)
+                    line(3f, 17f, 8f, 17f); line(8f, 17f, 15f, 7f); line(15f, 7f, 18f, 7f)
+                    shape(17f, 4f, 22f, 7f, 17f, 10f); shape(17f, 14f, 22f, 17f, 17f, 20f)
+                }
+                "repeat" -> {
+                    line(5f, 7f, 18f, 7f); line(5f, 7f, 5f, 12f); line(6f, 17f, 19f, 17f); line(19f, 17f, 19f, 12f)
+                    shape(16f, 3f, 21f, 7f, 16f, 11f); shape(8f, 13f, 3f, 17f, 8f, 21f)
+                }
+            }
+            canvas.restore()
+        }
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(filter: ColorFilter?) {}
+        @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
+
+    private fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+
     private fun nowPlaying() {
         val p = player ?: return
         if (current() == null) return
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(BG); fitsSystemWindows = true
-            gravity = Gravity.CENTER; setPadding(dp(24), dp(24), dp(24), dp(24))
+        val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
+        fun iconButton(name: String, size: Int, pad: Int, onTap: () -> Unit) = ImageView(this).apply {
+            setImageDrawable(icon(name)); setPadding(dp(pad), dp(pad), dp(pad), dp(pad))
+            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)); setOnClickListener { onTap() }
         }
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setPadding(dp(24), dp(8), dp(24), dp(16))
+        }
+        page.addView(label("⌄", 30f) { dialog.dismiss() })
+
+        val side = minOf(resources.displayMetrics.widthPixels - dp(48), resources.displayMetrics.heightPixels * 45 / 100)
         val art = ImageView(this)
-        val title = label("", 22f).apply { gravity = Gravity.CENTER; maxLines = 2 }
-        val artist = label("", 15f, Color.GRAY).apply { gravity = Gravity.CENTER }
+        val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroller = ScrollView(this).apply { addView(words); visibility = View.GONE; isVerticalFadingEdgeEnabled = true }
+        val stage = FrameLayout(this)
+        stage.addView(art, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
+        stage.addView(scroller, -1, -1)
+        page.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val title = label("", 22f).apply {
+            isSingleLine = true; ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
+        }
+        val artist = label("", 15f, Color.LTGRAY).apply { isSingleLine = true }
+        val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        names.addView(title, -1, -2)
+        names.addView(artist, -1, -2)
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        page.addView(heading)
+
+        lateinit var like: TextView
+        lateinit var lyricsChip: TextView
+        like = label("♡", 34f) {
+            current()?.let {
+                Library.save(this, it.put("liked", 1 - it.optInt("liked")))
+                like.text = if (it.optInt("liked") == 1) "♥" else "♡"
+            }
+        }
+        lyricsChip = chip("Lyrics") {
+            val showing = scroller.visibility == View.VISIBLE
+            scroller.visibility = if (showing) View.GONE else View.VISIBLE
+            art.visibility = if (showing) View.VISIBLE else View.GONE
+            lyricsChip.text = if (showing) "Lyrics" else "Cover"
+        }
+        val pills = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
+        heading.addView(like)
+        pills.addView(lyricsChip)
+        pills.addView(chip("Sleep timer") { sleepTimer() })
+        pills.addView(chip("More") { current()?.let(::details) })
+        page.addView(pills)
+
         val bar = SeekBar(this).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(GREEN)
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
             thumbTintList = progressTintList
         }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -257,30 +339,99 @@ class MainActivity : Activity() {
             override fun onStartTrackingTouch(s: SeekBar) {}
             override fun onStopTrackingTouch(s: SeekBar) {}
         })
-        val play = label("▶", 44f, GREEN) { toggle() }
-        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        controls.addView(label("⏮", 34f) { p.seekToPreviousMediaItem() })
-        controls.addView(play)
-        controls.addView(label("⏭", 34f) { p.seekToNextMediaItem() })
-        val lyric = label("", 18f, GREEN).apply { gravity = Gravity.CENTER; minLines = 2; maxLines = 2 }
-        page.addView(art, dp(260), dp(260))
-        for (v in listOf(title, artist, lyric, bar, controls)) page.addView(v, -1, -2)
-        page.addView(chip("Lyrics, like and details") { current()?.let(::details) })
-        val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
-        dialog.setContentView(page)
-        val tick = object : Runnable {
-            override fun run() {
-                current()?.let {
-                    title.text = it.getString("title"); artist.text = it.optString("artist")
-                    lyric.text = Library.line(it.optString("synced"), p.currentPosition)
-                    if (art.tag != it.optString("art")) cover(art, it.optString("art"))
-                }
-                if (p.duration > 0) { bar.max = (p.duration / 1000).toInt(); bar.progress = (p.currentPosition / 1000).toInt() }
-                play.text = if (p.isPlaying) "❚❚" else "▶"
-                ticker.postDelayed(this, 500)
+        page.addView(bar, -1, -2)
+        val elapsed = label("0:00", 12f, Color.LTGRAY)
+        val total = label("0:00", 12f, Color.LTGRAY).apply { gravity = Gravity.END }
+        val times = LinearLayout(this)
+        times.addView(elapsed, LinearLayout.LayoutParams(0, -2, 1f))
+        times.addView(total)
+        page.addView(times)
+
+        lateinit var shuffle: ImageView
+        lateinit var repeat: ImageView
+        shuffle = iconButton("shuffle", 48, 12) { p.shuffleModeEnabled = !p.shuffleModeEnabled }
+        repeat = iconButton("repeat", 48, 12) {
+            p.repeatMode = when (p.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
             }
         }
-        dialog.setOnDismissListener { ticker.removeCallbacks(tick); if (folders == null) show(source) }
+        val play = iconButton("pause", 76, 22) { toggle() }.apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+        }
+        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val buttons = listOf(shuffle, iconButton("prev", 56, 12) { p.seekToPreviousMediaItem() }, play,
+            iconButton("next", 56, 12) { p.seekToNextMediaItem() }, repeat)
+        buttons.forEachIndexed { i, b ->
+            if (i > 0) controls.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
+            controls.addView(b)
+        }
+        page.addView(controls, -1, -2)
+        dialog.setContentView(page)
+
+        var songId = ""
+        var tinted = ""
+        var lineIndex = -2
+        var times_ = listOf<Long>()
+        var lines = listOf<TextView>()
+        fun load(song: JSONObject) {
+            title.text = song.getString("title"); artist.text = song.optString("artist")
+            like.text = if (song.optInt("liked") == 1) "♥" else "♡"
+            cover(art, song.optString("art"))
+            val timed = Regex("""\[(\d+):(\d+(?:\.\d+)?)](.*)""").findAll(song.optString("synced")).map {
+                val (m, s, text) = it.destructured
+                (m.toLong() * 60000 + (s.toDouble() * 1000).toLong()) to text.trim()
+            }.toList()
+            times_ = timed.map { it.first }
+            val texts = if (timed.isNotEmpty()) timed.map { it.second.ifEmpty { "♪" } }
+                else song.optString("lyrics", "No lyrics found").lines()
+            words.removeAllViews()
+            lines = texts.mapIndexed { i, text ->
+                label(text, 21f, if (timed.isEmpty()) Color.WHITE else Color.GRAY) {
+                    if (i < times_.size) p.seekTo(times_[i])
+                }.apply { setPadding(0, dp(10), 0, dp(10)); words.addView(this, -1, -2) }
+            }
+            lineIndex = -2
+            scroller.scrollTo(0, 0)
+            page.setBackgroundColor(BG)
+            tinted = ""
+        }
+        val tick = object : Runnable {
+            override fun run() {
+                val song = current()
+                if (song == null) { dialog.dismiss(); return }
+                if (song.getString("uri") != songId) { songId = song.getString("uri"); load(song) }
+                val url = song.optString("art")
+                val bitmap = covers[url]
+                if (bitmap != null && tinted != url) {
+                    val c = Bitmap.createScaledBitmap(bitmap, 1, 1, true).getPixel(0, 0)
+                    page.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        intArrayOf(Color.rgb(Color.red(c) / 2, Color.green(c) / 2, Color.blue(c) / 2), BG))
+                    tinted = url
+                }
+                val now = times_.indexOfLast { it <= p.currentPosition }
+                if (now != lineIndex) {
+                    lines.getOrNull(lineIndex)?.setTextColor(Color.GRAY)
+                    lines.getOrNull(now)?.let {
+                        it.setTextColor(Color.WHITE)
+                        scroller.smoothScrollTo(0, it.top - scroller.height / 3)
+                    }
+                    lineIndex = now
+                }
+                if (p.duration > 0) {
+                    bar.max = (p.duration / 1000).toInt(); bar.progress = (p.currentPosition / 1000).toInt()
+                    total.text = clock(p.duration)
+                }
+                elapsed.text = clock(p.currentPosition)
+                play.setImageDrawable(icon(if (p.isPlaying) "pause" else "play", BG))
+                shuffle.alpha = if (p.shuffleModeEnabled) 1f else 0.4f
+                repeat.alpha = if (p.repeatMode == Player.REPEAT_MODE_OFF) 0.4f else 1f
+                repeat.setImageDrawable(icon("repeat", if (p.repeatMode == Player.REPEAT_MODE_ONE) GREEN else Color.WHITE))
+                ticker.postDelayed(this, 300)
+            }
+        }
+        dialog.setOnDismissListener { ticker.removeCallbacks(tick); refresh(); if (folders == null) show(source) }
         dialog.show()
         tick.run()
     }
@@ -293,6 +444,7 @@ class MainActivity : Activity() {
             if (s.optString("art").isNotEmpty()) meta.setArtworkUri(Uri.parse(s.getString("art")))
             MediaItem.Builder().setMediaId(s.getString("uri")).setMediaMetadata(meta.build()).build()
         }, start, 0)
+        p.repeatMode = Player.REPEAT_MODE_ALL
         p.prepare()
         p.play()
     }
@@ -381,17 +533,53 @@ class MainActivity : Activity() {
 
     private fun fix(song: JSONObject) {
         val input = EditText(this).apply { setText(song.optString("query")) }
-        AlertDialog.Builder(this).setTitle("Type the artist and song name").setView(input)
+        AlertDialog.Builder(this).setTitle("Artist - Song name").setView(input)
             .setPositiveButton("Search") { _, _ ->
-                val query = input.text.toString()
+                song.put("query", input.text.toString())
                 thread {
-                    song.put("query", query)
-                    val old = song.optString("art")
-                    Library.match(song)
-                    Library.keepArt(this, song, old)
-                    Library.save(this, song)
-                    runOnUiThread { show(Library.songs(this)) }
+                    val found = Library.candidates(song)
+                    runOnUiThread { choose(song, found) }
                 }
+            }
+            .setNeutralButton("Just rename") { _, _ ->
+                val typed = input.text.toString()
+                val old = song.optString("art")
+                song.put("query", typed).put("title", typed.substringAfter(" - ").trim())
+                    .put("artist", if (" - " in typed) typed.substringBefore(" - ").trim() else "")
+                for (k in listOf("album", "genre", "lyrics", "synced", "art")) song.remove(k)
+                Library.keepArt(this, song, old)
+                Library.save(this, song)
+                show(Library.songs(this))
+            }.show()
+    }
+
+    private fun choose(song: JSONObject, found: List<JSONObject>) {
+        if (found.isEmpty()) {
+            Toast.makeText(this, "No results. Try another spelling or Just rename.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val names = found.map { "${it.optString("trackName")}\n${it.optString("artistName")}" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Which one is it?").setItems(names) { _, i ->
+            thread {
+                val old = song.optString("art")
+                Library.apply(song, found[i])
+                Library.keepArt(this, song, old)
+                Library.save(this, song)
+                runOnUiThread { show(Library.songs(this)); refresh() }
+            }
+        }.show()
+    }
+
+    private fun sleepTimer() {
+        val minutes = intArrayOf(0, -1, 15, 30, 45, 60)
+        AlertDialog.Builder(this).setTitle("Stop music after")
+            .setItems(arrayOf("Off", "End of this song", "15 minutes", "30 minutes", "45 minutes", "1 hour")) { _, i ->
+                PlaybackService.sleep(minutes[i])
+                Toast.makeText(this, when (i) {
+                    0 -> "Sleep timer off"
+                    1 -> "Stopping after this song"
+                    else -> "Stopping in ${minutes[i]} minutes"
+                }, Toast.LENGTH_SHORT).show()
             }.show()
     }
 }
