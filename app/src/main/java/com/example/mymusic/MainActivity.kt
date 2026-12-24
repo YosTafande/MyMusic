@@ -610,7 +610,7 @@ class MainActivity : Activity() {
         page.addView(topBar)
 
         val side = minOf(resources.displayMetrics.widthPixels - dp(48), resources.displayMetrics.heightPixels * 38 / 100)
-        val art = ImageView(this)
+        val art = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroller = ScrollView(this).apply { addView(words); visibility = View.GONE; isVerticalFadingEdgeEnabled = true }
         val stage = FrameLayout(this)
@@ -716,6 +716,7 @@ class MainActivity : Activity() {
             title.text = song.getString("title"); artist.text = song.optString("artist")
             showLiked(song)
             bar.load(song.getString("uri"))
+            if (p.hasNextMediaItem()) bar.prepare(p.getMediaItemAt(p.nextMediaItemIndex).mediaId)
             cover(art, song.optString("art"))
             val timed = Regex("""\[(\d+):(\d+(?:\.\d+)?)](.*)""").findAll(song.optString("synced")).map {
                 val (m, s, text) = it.destructured

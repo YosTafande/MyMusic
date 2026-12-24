@@ -14,15 +14,18 @@ import java.io.File
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
 
-private const val BARS = 720
+private const val BARS = 180
 private const val SHOWN = 60
 
-/** Decodes the song once and saves how loud each slice of it is. Call off the main thread. */
-private fun levels(c: Context, uri: String): FloatArray {
-    val cache = File(c.filesDir, "wave720_${uri.hashCode()}")
+/** Listens to short pieces spread across the song, which is far quicker than decoding all of it. */
+private fun levels(c: Context, uri: String, partly: (FloatArray) -> Unit): FloatArray {
+    val cache = File(c.filesDir, "wave180_${uri.hashCode()}")
     if (cache.exists()) return cache.readText().split(",").map { it.toFloat() }.toFloatArray()
-    val sum = FloatArray(BARS)
-    val count = IntArray(BARS)
+    val loud = FloatArray(BARS)
+    fun scaled(): FloatArray {
+        val top = loud.maxOrNull()?.coerceAtLeast(1f) ?: 1f
+        return FloatArray(BARS) { loud[it] / top }
+    }
     val source = MediaExtractor()
     var codec: MediaCodec? = null
     try {
@@ -32,48 +35,51 @@ private fun levels(c: Context, uri: String): FloatArray {
         }
         source.selectTrack(track)
         val format = source.getTrackFormat(track)
-        val length = format.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L)
+        val length = format.getLong(MediaFormat.KEY_DURATION)
         val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
         codec = decoder
         decoder.configure(format, null, null, 0)
         decoder.start()
         val info = MediaCodec.BufferInfo()
-        var fed = false
-        var idle = 0
-        while (idle < 200) {
-            if (!fed) {
-                val i = decoder.dequeueInputBuffer(5000)
-                if (i >= 0) {
-                    val size = source.readSampleData(decoder.getInputBuffer(i)!!, 0)
-                    if (size < 0) {
-                        decoder.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        fed = true
-                    } else {
-                        decoder.queueInputBuffer(i, 0, size, source.sampleTime, 0)
+        for (point in 0 until BARS) {
+            source.seekTo(length * point / BARS, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            decoder.flush()
+            var sum = 0f
+            var count = 0
+            var heard = 0
+            var tries = 0
+            while (heard < 3 && tries++ < 40) {
+                val input = decoder.dequeueInputBuffer(2000)
+                if (input >= 0) {
+                    val size = source.readSampleData(decoder.getInputBuffer(input)!!, 0)
+                    if (size >= 0) {
+                        decoder.queueInputBuffer(input, 0, size, source.sampleTime, 0)
                         source.advance()
+                    } else decoder.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+                val out = decoder.dequeueOutputBuffer(info, 5000)
+                if (out >= 0) {
+                    val pcm = decoder.getOutputBuffer(out)!!.order(ByteOrder.nativeOrder()).asShortBuffer()
+                    for (i in 0 until pcm.limit() step 8) {
+                        sum += Math.abs(pcm.get(i).toInt()).toFloat()
+                        count++
                     }
+                    decoder.releaseOutputBuffer(out, false)
+                    heard++
                 }
             }
-            val out = decoder.dequeueOutputBuffer(info, 5000)
-            if (out < 0) { idle++; continue }
-            idle = 0
-            val pcm = decoder.getOutputBuffer(out)!!.order(ByteOrder.nativeOrder()).asShortBuffer()
-            val bar = (info.presentationTimeUs * BARS / length).toInt().coerceIn(0, BARS - 1)
-            for (s in 0 until pcm.limit() step 32) {
-                sum[bar] += Math.abs(pcm.get(s).toInt()).toFloat()
-                count[bar]++
-            }
-            decoder.releaseOutputBuffer(out, false)
-            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            if (count > 0) loud[point] = sum / count
+            if (point % 12 == 11) partly(scaled())
         }
     } finally {
         codec?.release()
         source.release()
     }
-    val average = FloatArray(BARS) { if (count[it] == 0) 0f else sum[it] / count[it] }
-    val top = average.maxOrNull()?.coerceAtLeast(1f) ?: 1f
-    val result = FloatArray(BARS) { average[it] / top }
-    cache.writeText(result.joinToString(","))
+    check(loud.any { it > 0f }) { "no sound could be read" }
+    val result = scaled()
+    val temp = File.createTempFile("wave", null, c.filesDir)
+    temp.writeText(result.joinToString(","))
+    temp.renameTo(cache)
     return result
 }
 
@@ -85,16 +91,27 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
     var progress = 0f
         set(value) { field = value; invalidate() }
 
+    private var problem = ""
+
     fun load(uri: String) {
         wanted = uri
+        problem = ""
         data = FloatArray(BARS)
         invalidate()
+        fun show(found: FloatArray) { post { if (wanted == uri) { data = found; invalidate() } } }
         thread {
             try {
-                val found = levels(context.applicationContext, uri)
-                post { if (wanted == uri) { data = found; invalidate() } }
-            } catch (_: Exception) { }
+                show(levels(context.applicationContext, uri) { show(it) })
+            } catch (e: Exception) {
+                post { if (wanted == uri) { problem = "Waveform failed: ${e.javaClass.simpleName} ${e.message}"; invalidate() } }
+            }
         }
+    }
+
+    /** Reads a song's shape ahead of time, so it's ready when the song starts. */
+    fun prepare(uri: String) {
+        val app = context.applicationContext
+        thread(priority = Thread.MIN_PRIORITY) { try { levels(app, uri) { } } catch (_: Exception) { } }
     }
 
     /** Loudness (0 to 1) at the playing point. */
@@ -115,6 +132,10 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
         }
         paint.color = Color.WHITE
         canvas.drawCircle(ball, height / 2f, pad, paint)
+        if (problem.isNotEmpty()) {
+            paint.textSize = 11 * resources.displayMetrics.density
+            canvas.drawText(problem, pad, paint.textSize, paint)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
