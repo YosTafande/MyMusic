@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private val ticker = Handler(Looper.getMainLooper())
     private lateinit var list: ListView
     private lateinit var header: TextView
+    private lateinit var total: TextView
     private var folders: List<String>? = null
     private var openPlaylist: String? = null
     private lateinit var miniArt: ImageView
@@ -84,6 +85,8 @@ class MainActivity : Activity() {
         header = label("Home", 26f).apply { typeface = Typeface.DEFAULT_BOLD }
         header.setOnClickListener { openPlaylist?.let { addSongs(it) } }
         root.addView(header)
+        total = label("", 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, dp(8)) }
+        root.addView(total)
         val searchBox = EditText(this).apply {
             hint = "Search songs or artists"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
             background = round(CARD); setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -176,7 +179,7 @@ class MainActivity : Activity() {
 
         list.setOnItemClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) { if (doubleTap(shown[i].getString("uri"))) play(i) } else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
+            if (names == null) play(i) else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
                 openList(names[i - 1])
                 if (shown.isEmpty()) addSongs(names[i - 1])
             }
@@ -329,7 +332,9 @@ class MainActivity : Activity() {
         shown = emptyList()
         val names = Library.playlists(this).keys().asSequence().toList()
         folders = names
-        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, listOf("+ New playlist") + names)
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, listOf("+ New playlist") +
+            names.map { "$it\n${Library.playlist(this, it).size} songs" })
+        total.text = "${names.size} playlists · ${Library.songs(this).size} songs"
     }
 
     private fun newPlaylist(done: (String) -> Unit) {
@@ -417,6 +422,7 @@ class MainActivity : Activity() {
         val before = shown.map { it.getString("uri") }
         shown = songs.filter { "${it.getString("title")} ${it.optString("artist")}".contains(filter, true) }
         val after = shown.map { it.getString("uri") }
+        total.text = if (shown.size == 1) "1 song" else "${shown.size} songs"
         val kept = before.filter { it in after }
         val sameList = kept.isNotEmpty() && kept.size >= before.size - 1 && after.filter { it in before } == kept
         val scroll = if (sameList) list.onSaveInstanceState() else null
@@ -636,7 +642,7 @@ class MainActivity : Activity() {
             words.removeAllViews()
             lines = texts.mapIndexed { i, text ->
                 label(text, 21f, if (timed.isEmpty()) Color.WHITE else Color.GRAY) {
-                    if (i < times_.size && doubleTap("line$i")) p.seekTo(times_[i])
+                    if (i < times_.size) p.seekTo(times_[i])
                 }.apply { setPadding(0, dp(10), 0, dp(10)); words.addView(this, -1, -2) }
             }
             lineIndex = -2
