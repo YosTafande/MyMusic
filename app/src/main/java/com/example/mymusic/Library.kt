@@ -27,7 +27,7 @@ object Library {
     @Synchronized fun count(c: Context, uri: String, key: String) {
         val s = songs(c).find { it.getString("uri") == uri } ?: return
         val k = "${key}_${mood(c)}"
-        save(c, s.put(key, s.optInt(key) + 1).put(k, s.optInt(k) + 1))
+        save(c, s.put(key, s.optInt(key) + 1).put(k, s.optInt(k) + 1).put("last", System.currentTimeMillis()))
     }
 
     val moods = arrayOf("Anytime", "Car", "Chill", "Workout", "Focus")
@@ -210,12 +210,45 @@ object Library {
         val artists = taste("artist", overall)
         val genres = taste("genre", overall)
         val moodGenres = taste("genre") { it.optInt("plays_$mood").toDouble() }
+        val recent = all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }
+            .take(5).map { it.optString("genre") }.filter { it.isNotEmpty() }
+        fun vibe(genre: String) = if (genre.isEmpty() || recent.isEmpty()) 0.0 else
+            recent.sumOf { if (it == genre) 1.0 else if (family(it) == family(genre)) 0.5 else 0.0 } * 4 / recent.size
         return all.map {
             val plays = it.optInt("plays_$mood")
             val penalty = if (it.optInt("liked") == 1) 0 else maxOf(0, it.optInt("skips_$mood") - plays - 2)
             it to (2 * (artists[it.optString("artist")] ?: 0.0) + (genres[it.optString("genre")] ?: 0.0) +
                 2 * (moodGenres[it.optString("genre")] ?: 0.0) + minOf(plays, 5) +
-                3 * it.optInt("liked") - penalty + Math.random() * 4)
-        }.sortedByDescending { it.second }.map { it.first }
+                3 * it.optInt("liked") - penalty + Math.random() * 3 +
+                (if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0) -
+                (if (System.currentTimeMillis() - it.optLong("last") < 2 * 3600_000L) 6 else 0) -
+                100 * it.optInt("disliked") + vibe(it.optString("genre")))
+        }.sortedByDescending { it.second }.map { it.first }.let(::mixArtists)
+    }
+
+    /** Groups related genres, so liking one also lifts its neighbours. */
+    private fun family(genre: String): String {
+        val g = genre.lowercase()
+        val groups = mapOf(
+            "arabic" to listOf("arab", "khaleeji", "mahraganat", "shaabi"),
+            "hiphop" to listOf("hip", "rap", "r&b", "soul"),
+            "electronic" to listOf("electro", "dance", "house", "techno"),
+            "rock" to listOf("rock", "metal", "alternative", "punk"),
+            "calm" to listOf("classical", "jazz", "ambient", "acoustic", "instrumental"),
+            "pop" to listOf("pop")
+        )
+        return groups.entries.find { e -> e.value.any { it in g } }?.key ?: g
+    }
+
+    /** Avoids the same artist twice in a row where another choice exists. */
+    private fun mixArtists(ranked: List<JSONObject>): List<JSONObject> {
+        val left = ranked.toMutableList()
+        val mixed = mutableListOf<JSONObject>()
+        while (left.isNotEmpty()) {
+            val last = mixed.lastOrNull()?.optString("artist")
+            val i = left.indexOfFirst { it.optString("artist") != last && it.optInt("disliked") == 0 }
+            mixed.add(left.removeAt(maxOf(i, 0)))
+        }
+        return mixed
     }
 }
