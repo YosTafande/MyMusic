@@ -216,22 +216,40 @@ object Library {
         if (titleFits || closeLength(best, song)) apply(song, best)
     }
 
+    /** Searches by artist and title, then more loosely. Call off the main thread. */
+    fun lyrics(song: JSONObject): Boolean {
+        song.remove("lyrics")
+        song.remove("synced")
+        val title = song.optString("title").replace(Regex("""\(.*?\)|\[.*?]"""), "").trim()
+        val artist = song.optString("artist")
+        val seconds = song.optInt("seconds")
+        fun gap(o: JSONObject) = if (seconds == 0) 0.0 else Math.abs(o.optDouble("duration", 0.0) - seconds)
+        val searches = listOf(
+            "track_name=" + Uri.encode(title) + "&artist_name=" + Uri.encode(artist),
+            "q=" + Uri.encode("$artist $title"),
+            "q=" + Uri.encode(title))
+        for ((n, query) in searches.withIndex()) try {
+            val l = JSONArray(URL("https://lrclib.net/api/search?$query").readText())
+            val best = List(l.length()) { l.getJSONObject(it) }
+                // a title-only search needs the length to agree, or it may be another song
+                .filter { !it.isNull("plainLyrics") && (n < 2 || gap(it) <= 4) }
+                .minByOrNull { gap(it) + if (it.isNull("syncedLyrics")) 3 else 0 } ?: continue
+            song.put("lyrics", best.getString("plainLyrics"))
+            if (!best.isNull("syncedLyrics") && gap(best) <= 4) song.put("synced", best.getString("syncedLyrics"))
+            return true
+        } catch (_: Exception) { }
+        return false
+    }
+
+    fun saveLast(c: Context, uri: String, ms: Long) = prefs(c).edit().putString("last", uri).putLong("lastMs", ms).apply()
+    fun lastSong(c: Context) = prefs(c).getString("last", "")!! to prefs(c).getLong("lastMs", 0)
+
     fun apply(song: JSONObject, t: JSONObject) {
         try {
             song.put("title", t.getString("trackName")).put("artist", t.getString("artistName"))
                 .put("album", t.optString("collectionName")).put("genre", t.optString("primaryGenreName"))
                 .put("art", t.optString("artworkUrl100").replace("100x100", "600x600"))
-            song.remove("lyrics")
-            song.remove("synced")
-            val l = JSONArray(URL("https://lrclib.net/api/search?track_name=" + Uri.encode(t.getString("trackName")) +
-                "&artist_name=" + Uri.encode(t.getString("artistName"))).readText())
-            val seconds = song.optInt("seconds")
-            fun gap(o: JSONObject) = if (seconds == 0) 0.0 else Math.abs(o.optDouble("duration", 0.0) - seconds)
-            val best = List(l.length()) { l.getJSONObject(it) }.filter { !it.isNull("plainLyrics") }
-                .minByOrNull { gap(it) + if (it.isNull("syncedLyrics")) 3 else 0 } ?: return
-            song.put("lyrics", best.getString("plainLyrics"))
-            // timed lyrics are only usable when the track length agrees with this file
-            if (!best.isNull("syncedLyrics") && gap(best) <= 4) song.put("synced", best.getString("syncedLyrics"))
+            lyrics(song)
         } catch (_: Exception) { }
     }
 

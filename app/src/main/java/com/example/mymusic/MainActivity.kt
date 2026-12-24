@@ -173,6 +173,7 @@ class MainActivity : Activity() {
             player?.addListener(object : Player.Listener {
                 override fun onEvents(p: Player, events: Player.Events) = refresh()
             })
+            resume()
             refresh()
         }, mainExecutor)
         open("Home")
@@ -312,6 +313,20 @@ class MainActivity : Activity() {
         if (folders != null) showPlaylists()
         else show(if (open != null) Library.playlist(this, open) else source.filter { it.getString("uri") != uri })
         refresh()
+    }
+
+    /** Loads the last song, paused where you stopped. */
+    private fun resume() {
+        val p = player ?: return
+        if (p.mediaItemCount > 0) return
+        val (uri, ms) = Library.lastSong(this)
+        val all = Library.songs(this)
+        val at = all.indexOfFirst { it.getString("uri") == uri }
+        if (at < 0) return
+        queue = all
+        p.setMediaItems(all.map(::item), at, ms)
+        p.repeatMode = Player.REPEAT_MODE_ALL
+        p.prepare()
     }
 
     private fun toggle() { player?.let { if (it.isPlaying) it.pause() else it.play() } }
@@ -716,6 +731,13 @@ class MainActivity : Activity() {
             text = "Play next"
             setOnClickListener { playNext(song); dialog?.dismiss() }
         }, 1)
+        box.addView(Button(this).apply {
+            text = "Edit or search lyrics"
+            setOnClickListener {
+                dialog?.dismiss()
+                Library.songs(context).find { it.getString("uri") == song.getString("uri") }?.let(::editLyrics)
+            }
+        }, 1)
         dialog = AlertDialog.Builder(this).setTitle(song.getString("title"))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Close", null)
@@ -747,6 +769,7 @@ class MainActivity : Activity() {
                 Library.keepArt(this, song, old)
                 Library.save(this, song)
                 show(Library.songs(this))
+                findLyrics(song)
             }.show()
     }
 
@@ -765,6 +788,28 @@ class MainActivity : Activity() {
                 runOnUiThread { show(Library.songs(this)); refresh() }
             }
         }.show()
+    }
+
+    private fun findLyrics(song: JSONObject) {
+        thread {
+            val found = Library.lyrics(song)
+            Library.save(this, song)
+            runOnUiThread {
+                Toast.makeText(this, if (found) "Lyrics saved. Reopen the player to see them." else "No lyrics found", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun editLyrics(song: JSONObject) {
+        val input = EditText(this).apply { setText(song.optString("lyrics")); hint = "Paste lyrics here"; maxLines = 12 }
+        AlertDialog.Builder(this).setTitle("Lyrics").setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                song.put("lyrics", input.text.toString())
+                song.remove("synced")
+                Library.save(this, song)
+            }
+            .setNeutralButton("Search again") { _, _ -> findLyrics(song) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun sleepTimer() {
