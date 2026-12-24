@@ -74,6 +74,7 @@ class MainActivity : Activity() {
             setBackgroundColor(BG); setPadding(dp(12), 0, dp(12), 0)
         }
         header = label("Home", 26f).apply { typeface = Typeface.DEFAULT_BOLD }
+        header.setOnClickListener { openPlaylist?.let { addSongs(it) } }
         root.addView(header)
         val searchBox = EditText(this).apply {
             hint = "Search songs or artists"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
@@ -97,7 +98,8 @@ class MainActivity : Activity() {
             }.show()
         }
         chips.addView(mood)
-        chips.addView(chip("♥ Liked") { show(Library.songs(this).filter { it.optInt("liked") == 1 }) })
+        chips.addView(chip("Liked songs") { show(Library.songs(this).filter { it.optInt("liked") == 1 }) })
+        chips.addView(chip("Genres") { pickGenre() })
         chips.addView(chip("+ Add") { pick() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
@@ -137,10 +139,9 @@ class MainActivity : Activity() {
 
         list.setOnItemClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) play(i) else if (i == 0) newPlaylist { showPlaylists() } else {
-                openPlaylist = names[i - 1]
-                header.text = names[i - 1]
-                show(Library.playlist(this, names[i - 1]))
+            if (names == null) play(i) else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
+                openList(names[i - 1])
+                if (shown.isEmpty()) addSongs(names[i - 1])
             }
         }
         list.setOnItemLongClickListener { _, _, i, _ ->
@@ -165,7 +166,43 @@ class MainActivity : Activity() {
         open("Home")
     }
 
+    private fun pickGenre() {
+        val genres = Library.songs(this).map { it.optString("genre") }.filter { it.isNotEmpty() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+        AlertDialog.Builder(this).setTitle("Genres")
+            .setItems(genres.map { "${it.key} (${it.value})" }.toTypedArray()) { _, i ->
+                show(Library.recommended(this).filter { it.optString("genre") == genres[i].key })
+            }.show()
+    }
+
+    private fun openList(name: String) {
+        openPlaylist = name
+        header.text = "$name   ＋ Add songs"
+        show(Library.playlist(this, name))
+    }
+
+    private fun addSongs(name: String) {
+        val all = Library.songs(this)
+        if (all.isEmpty()) {
+            Toast.makeText(this, "Add some songs on Home first", Toast.LENGTH_LONG).show()
+            return
+        }
+        val inside = Library.playlist(this, name).map { it.getString("uri") }.toSet()
+        val checked = BooleanArray(all.size) { all[it].getString("uri") in inside }
+        AlertDialog.Builder(this).setTitle("Songs in $name")
+            .setMultiChoiceItems(all.map { it.getString("title") }.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                for ((i, song) in all.withIndex())
+                    if (checked[i] != (song.getString("uri") in inside)) Library.toggleInPlaylist(this, name, song.getString("uri"))
+                openList(name)
+            }.show()
+    }
+
     private fun showPlaylists() {
+        openPlaylist = null
+        header.text = "Library"
+        shown = emptyList()
         val names = Library.playlists(this).keys().asSequence().toList()
         folders = names
         list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, listOf("+ New playlist") + names)
@@ -221,7 +258,12 @@ class MainActivity : Activity() {
     private fun show(songs: List<JSONObject>) {
         folders = null
         source = songs
+        val before = shown.map { it.getString("uri") }
         shown = songs.filter { "${it.getString("title")} ${it.optString("artist")}".contains(filter, true) }
+        val after = shown.map { it.getString("uri") }
+        val kept = before.filter { it in after }
+        val sameList = kept.isNotEmpty() && kept.size >= before.size - 1 && after.filter { it in before } == kept
+        val scroll = if (sameList) list.onSaveInstanceState() else null
         list.adapter = object : BaseAdapter() {
             override fun getCount() = shown.size
             override fun getItem(i: Int) = shown[i]
@@ -234,10 +276,13 @@ class MainActivity : Activity() {
                 words.addView(label(shown[i].getString("title"), 16f).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
                 words.addView(label(shown[i].optString("artist"), 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
                 row.addView(art, dp(52), dp(52))
-                row.addView(words)
+                row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+                val song = shown[i]
+                row.addView(label("⋮", 22f, Color.LTGRAY) { details(song) })
                 return row
             }
         }
+        scroll?.let { list.onRestoreInstanceState(it) }
     }
 
     /** Player icons drawn on a 24x24 grid, so no image files are needed. */
@@ -252,7 +297,20 @@ class MainActivity : Activity() {
                 canvas.drawPath(path, p)
             }
             fun line(a: Float, b: Float, c: Float, d: Float) = canvas.drawLine(a, b, c, d, p)
+            fun heart() = Path().apply {
+                moveTo(12f, 20f); cubicTo(-4f, 10f, 5f, -1f, 12f, 7f); cubicTo(19f, -1f, 28f, 10f, 12f, 20f); close()
+            }
             when (name) {
+                "heart" -> canvas.drawPath(heart(), p)
+                "heartline" -> { p.style = Paint.Style.STROKE; canvas.drawPath(heart(), p) }
+                "dislike" -> { canvas.drawRect(3f, 4f, 7f, 14f, p); shape(8f, 4f, 18f, 4f, 21f, 14f, 14f, 14f, 14f, 21f, 12f, 21f, 8f, 14f) }
+                "lyrics" -> { line(4f, 6f, 20f, 6f); line(4f, 10f, 16f, 10f); line(4f, 14f, 20f, 14f); line(4f, 18f, 13f, 18f) }
+                "playlist" -> { line(3f, 6f, 17f, 6f); line(3f, 11f, 17f, 11f); line(3f, 16f, 10f, 16f); line(13f, 17f, 21f, 17f); line(17f, 13f, 17f, 21f) }
+                "moon" -> canvas.drawPath(Path().apply {
+                    moveTo(14f, 3f); cubicTo(0f, 3f, 1f, 22f, 13f, 21f); cubicTo(17f, 21f, 20f, 18f, 21f, 15f)
+                    cubicTo(12f, 18f, 7f, 9f, 14f, 3f); close()
+                }, p)
+                "more" -> for (x in listOf(5f, 12f, 19f)) canvas.drawCircle(x, 12f, 2f, p)
                 "play" -> shape(7f, 4f, 20f, 12f, 7f, 20f)
                 "pause" -> { canvas.drawRect(6f, 4f, 10f, 20f, p); canvas.drawRect(14f, 4f, 18f, 20f, p) }
                 "next" -> { shape(5f, 5f, 16f, 12f, 5f, 19f); canvas.drawRect(16f, 5f, 19f, 19f, p) }
@@ -309,26 +367,40 @@ class MainActivity : Activity() {
         heading.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         page.addView(heading)
 
-        lateinit var like: TextView
-        lateinit var lyricsChip: TextView
-        like = label("♡", 34f) {
+        lateinit var like: ImageView
+        lateinit var lyrics: ImageView
+        fun showLiked(song: JSONObject) {
+            val on = song.optInt("liked") == 1
+            like.setImageDrawable(icon(if (on) "heart" else "heartline", if (on) GREEN else Color.WHITE))
+        }
+        like = iconButton("heartline", 48, 11) {
             current()?.let {
-                Library.save(this, it.put("liked", 1 - it.optInt("liked")))
-                like.text = if (it.optInt("liked") == 1) "♥" else "♡"
+                Library.save(this, it.put("liked", 1 - it.optInt("liked")).put("disliked", 0))
+                showLiked(it)
             }
         }
-        lyricsChip = chip("Lyrics") {
+        lyrics = iconButton("lyrics", 48, 11) {
             val showing = scroller.visibility == View.VISIBLE
             scroller.visibility = if (showing) View.GONE else View.VISIBLE
             art.visibility = if (showing) View.VISIBLE else View.GONE
-            lyricsChip.text = if (showing) "Lyrics" else "Cover"
+            lyrics.setImageDrawable(icon("lyrics", if (showing) Color.WHITE else GREEN))
         }
-        val pills = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
-        heading.addView(like)
-        pills.addView(lyricsChip)
-        pills.addView(chip("Sleep timer") { sleepTimer() })
-        pills.addView(chip("More") { current()?.let(::details) })
-        page.addView(pills)
+        val actions = listOf(like, iconButton("dislike", 48, 12) {
+            current()?.let {
+                Library.save(this, it.put("disliked", 1).put("liked", 0))
+                Toast.makeText(this, "You'll see less of this", Toast.LENGTH_SHORT).show()
+                p.seekToNextMediaItem()
+            }
+        }, lyrics,
+            iconButton("playlist", 48, 11) { current()?.let { addToPlaylist(it.getString("uri")) } },
+            iconButton("moon", 48, 12) { sleepTimer() },
+            iconButton("more", 48, 11) { current()?.let(::details) })
+        val pills = LinearLayout(this).apply { setPadding(0, dp(8), 0, dp(8)) }
+        for ((i, b) in actions.withIndex()) {
+            if (i > 0) pills.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
+            pills.addView(b)
+        }
+        page.addView(pills, -1, -2)
 
         val bar = SeekBar(this).apply {
             progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
@@ -377,7 +449,7 @@ class MainActivity : Activity() {
         var lines = listOf<TextView>()
         fun load(song: JSONObject) {
             title.text = song.getString("title"); artist.text = song.optString("artist")
-            like.text = if (song.optInt("liked") == 1) "♥" else "♡"
+            showLiked(song)
             cover(art, song.optString("art"))
             val timed = Regex("""\[(\d+):(\d+(?:\.\d+)?)](.*)""").findAll(song.optString("synced")).map {
                 val (m, s, text) = it.destructured
