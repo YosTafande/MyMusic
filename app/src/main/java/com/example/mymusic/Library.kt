@@ -98,6 +98,7 @@ object Library {
     /** Downloads the cover once and keeps it on the phone. Call off the main thread. */
     fun keepArt(c: Context, song: JSONObject, old: String) {
         betterGenre(c, song)
+        if (song.optString("art").isEmpty()) deezerCover(song)
         val art = song.optString("art")
         if (art.startsWith("http")) try {
             val f = java.io.File(c.filesDir, "art${song.getString("uri").hashCode()}_${System.currentTimeMillis()}")
@@ -180,6 +181,22 @@ object Library {
             (common(sameArtist.map { it.optString("genre") }) ?: common(near.map { it.optString("genre") }))
                 ?.let { s.put("genre", it) }
         }
+    }
+
+    /** Backup cover source, no key needed. Only accepts a result with a matching title. */
+    private fun deezerCover(song: JSONObject) {
+        try {
+            val title = song.optString("title").trim()
+            val found = JSONObject(URL("https://api.deezer.com/search?limit=5&q=" +
+                Uri.encode(song.optString("artist") + " " + title)).readText()).getJSONArray("data")
+            for (i in 0 until found.length()) {
+                val t = found.getJSONObject(i)
+                if (t.optString("title").equals(title, ignoreCase = true)) {
+                    song.put("art", t.getJSONObject("album").getString("cover_xl"))
+                    return
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     fun removed(c: Context): Set<String> = prefs(c).getStringSet("removed", emptySet())!!
