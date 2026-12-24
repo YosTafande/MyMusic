@@ -1,0 +1,243 @@
+package com.example.mymusic
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.widget.RemoteViews
+import android.widget.Toast
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import kotlin.concurrent.thread
+
+private fun store(c: Context) = c.getSharedPreferences("library", 0)
+
+object Sound {
+    private var eq: Equalizer? = null
+    private var bass: BassBoost? = null
+
+    fun attach(c: Context, session: Int) {
+        try {
+            eq = Equalizer(0, session)
+            bass = BassBoost(0, session)
+            apply(c)
+        } catch (_: Exception) { }
+    }
+
+    private fun apply(c: Context) {
+        try {
+            val preset = store(c).getInt("preset", -1)
+            eq?.enabled = preset >= 0
+            if (preset >= 0) eq?.usePreset(preset.toShort())
+            val strength = store(c).getInt("bass", 0)
+            bass?.enabled = strength > 0
+            if (strength > 0) bass?.setStrength(strength.toShort())
+        } catch (_: Exception) { }
+    }
+
+    fun dialog(a: Activity) {
+        val e = eq
+        if (e == null) {
+            Toast.makeText(a, "Play a song first. Some phones don't support this.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val presets = (0 until e.numberOfPresets).map { e.getPresetName(it.toShort()) }
+        val items = listOf("Equalizer off", "Bass boost off", "Bass boost medium", "Bass boost strong") + presets
+        AlertDialog.Builder(a).setTitle("Sound").setItems(items.toTypedArray()) { _, i ->
+            val edit = store(a).edit()
+            when (i) {
+                0 -> edit.putInt("preset", -1)
+                1, 2, 3 -> edit.putInt("bass", (i - 1) * 500)
+                else -> edit.putInt("preset", i - 4)
+            }
+            edit.apply()
+            apply(a)
+        }.show()
+    }
+}
+
+fun Activity.toolsMenu() {
+    val fade = store(this).getBoolean("fade", false)
+    val items = arrayOf("Add a whole folder", "Back up", "Restore", "Equalizer and bass",
+        if (fade) "Fade between songs: on" else "Fade between songs: off", "This week's stats")
+    AlertDialog.Builder(this).setItems(items) { _, i ->
+        when (i) {
+            0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
+            1 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "mymusic-backup.json"), 5)
+            2 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 6)
+            3 -> Sound.dialog(this)
+            4 -> store(this).edit().putBoolean("fade", !fade).apply()
+            else -> stats()
+        }
+    }.show()
+}
+
+private fun Activity.stats() {
+    val since = System.currentTimeMillis() - 7 * 86_400_000L
+    val log = JSONArray(store(this).getString("log", "[]"))
+    val byUri = Library.songs(this).associateBy { it.getString("uri") }
+    val played = (0 until log.length()).map { log.getJSONObject(it) }
+        .filter { it.getLong("t") > since }.mapNotNull { byUri[it.getString("uri")] }
+    fun top(key: String) = played.map { it.optString(key) }.filter { it.isNotEmpty() }
+        .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5)
+        .joinToString("\n") { "${it.key}: ${it.value}" }
+    AlertDialog.Builder(this).setTitle("Last 7 days: ${played.size} plays")
+        .setMessage("Songs\n${top("title")}\n\nArtists\n${top("artist")}\n\nGenres\n${top("genre")}")
+        .setPositiveButton("Close", null).show()
+}
+
+private fun Context.fileName(uri: Uri): String = try {
+    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0) else "" } ?: ""
+} catch (_: Exception) { "" }
+
+/** Finds audio files in a folder and its subfolders. */
+private fun Context.audioIn(tree: Uri, id: String): List<Uri> {
+    val found = mutableListOf<Uri>()
+    val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+    contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)?.use {
+        while (it.moveToNext()) {
+            val child = it.getString(0)
+            val type = it.getString(1) ?: ""
+            val name = (it.getString(2) ?: "").lowercase()
+            if (type == DocumentsContract.Document.MIME_TYPE_DIR) found.addAll(audioIn(tree, child))
+            else if (type.startsWith("audio/") || name.endsWith(".m4a") || name.endsWith(".mp4"))
+                found.add(DocumentsContract.buildDocumentUriUsingTree(tree, child))
+        }
+    }
+    return found
+}
+
+/** Handles the folder, backup and restore pickers. */
+fun Activity.handleTool(request: Int, data: Uri, changed: () -> Unit) {
+    fun say(text: String) = runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); changed() }
+    if (request == 4) contentResolver.takePersistableUriPermission(data, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    thread {
+        try {
+            when (request) {
+                4 -> {
+                    val files = audioIn(data, DocumentsContract.getTreeDocumentId(data))
+                    say("Found ${files.size} songs. Keep the app open while they're matched.")
+                    val have = Library.songs(this).map { fileName(Uri.parse(it.getString("uri"))) }.toSet()
+                    for (uri in files.filter { fileName(it) !in have }) {
+                        val song = Library.read(this, uri)
+                        val old = song.optString("art")
+                        Library.match(song)
+                        Library.keepArt(this, song, old)
+                        Library.save(this, song)
+                        runOnUiThread { changed() }
+                        Thread.sleep(3000)
+                    }
+                    say("Folder added")
+                }
+                5 -> {
+                    val songs = JSONArray()
+                    for (s in Library.songs(this)) {
+                        s.put("file", fileName(Uri.parse(s.getString("uri"))))
+                        val art = s.optString("art")
+                        if (art.startsWith("file:")) File(Uri.parse(art).path!!).takeIf { it.exists() }
+                            ?.let { s.put("cover", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
+                        songs.put(s)
+                    }
+                    val all = JSONObject().put("songs", songs).put("playlists", Library.playlists(this))
+                        .put("log", store(this).getString("log", "[]"))
+                    contentResolver.openOutputStream(data, "wt")!!.use { it.write(all.toString().toByteArray()) }
+                    say("Backup saved")
+                }
+                6 -> {
+                    val all = JSONObject(contentResolver.openInputStream(data)!!.use { it.readBytes().decodeToString() })
+                    val here = Library.songs(this).associate { fileName(Uri.parse(it.getString("uri"))) to it.getString("uri") }
+                    val moved = mutableMapOf<String, String>()
+                    val songs = all.getJSONArray("songs")
+                    for (i in 0 until songs.length()) {
+                        val s = songs.getJSONObject(i)
+                        val uri = here[s.optString("file")] ?: continue
+                        moved[s.getString("uri")] = uri
+                        s.put("uri", uri)
+                        if (s.has("cover")) {
+                            val f = File(filesDir, "art${uri.hashCode()}_${System.currentTimeMillis()}")
+                            f.writeBytes(Base64.decode(s.getString("cover"), Base64.NO_WRAP))
+                            s.put("art", Uri.fromFile(f).toString())
+                            s.remove("cover")
+                        }
+                        Library.save(this, s)
+                    }
+                    val lists = Library.playlists(this)
+                    val saved = all.getJSONObject("playlists")
+                    for (name in saved.keys()) {
+                        val a = saved.getJSONArray(name)
+                        lists.put(name, JSONArray((0 until a.length()).mapNotNull { moved[a.getString(it)] }))
+                    }
+                    Library.savePlaylists(this, lists)
+                    var log = all.optString("log", "[]")
+                    for ((from, to) in moved) log = log.replace(JSONObject.quote(from), JSONObject.quote(to))
+                    store(this).edit().putString("log", log).apply()
+                    say("Restored ${moved.size} of ${songs.length()} songs")
+                }
+            }
+        } catch (_: Exception) { say("That didn't work") }
+    }
+}
+
+class MusicWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = draw(context, "My Music", false)
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        val action = intent.action ?: return
+        if (!action.startsWith("mymusic.")) return
+        val app = context.applicationContext
+        val pending = goAsync()
+        val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+        future.addListener({
+            try {
+                val p = future.get()
+                if (p.mediaItemCount == 0) {
+                    val all = Library.songs(app)
+                    val (uri, ms) = Library.lastSong(app)
+                    p.setMediaItems(all.map {
+                        MediaItem.Builder().setMediaId(it.getString("uri")).setMediaMetadata(MediaMetadata.Builder()
+                            .setTitle(it.getString("title")).setArtist(it.optString("artist")).build()).build()
+                    }, maxOf(0, all.indexOfFirst { it.getString("uri") == uri }), ms)
+                    p.prepare()
+                }
+                when (action) {
+                    "mymusic.prev" -> p.seekToPreviousMediaItem()
+                    "mymusic.next" -> p.seekToNextMediaItem()
+                    else -> if (p.isPlaying) p.pause() else p.play()
+                }
+                android.os.Handler(app.mainLooper).postDelayed({ p.release(); pending.finish() }, 1500)
+            } catch (_: Exception) { pending.finish() }
+        }, app.mainExecutor)
+    }
+
+    companion object {
+        fun draw(c: Context, title: String, playing: Boolean) {
+            val views = RemoteViews(c.packageName, R.layout.widget)
+            views.setTextViewText(R.id.w_title, title)
+            views.setImageViewResource(R.id.w_play,
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+            for ((id, action) in listOf(R.id.w_prev to "mymusic.prev", R.id.w_play to "mymusic.play", R.id.w_next to "mymusic.next"))
+                views.setOnClickPendingIntent(id, PendingIntent.getBroadcast(c, 0,
+                    Intent(c, MusicWidget::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE))
+            AppWidgetManager.getInstance(c).updateAppWidget(ComponentName(c, MusicWidget::class.java), views)
+        }
+    }
+}
