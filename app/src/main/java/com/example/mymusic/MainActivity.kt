@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private var source = listOf<JSONObject>()
     private var shown = listOf<JSONObject>()
     private var filter = ""
+    private var coverFor = ""
     private val covers = ConcurrentHashMap<String, Bitmap>()
     private val ticker = Handler(Looper.getMainLooper())
     private lateinit var list: ListView
@@ -35,7 +36,7 @@ class MainActivity : Activity() {
     private var openPlaylist: String? = null
     private lateinit var miniArt: ImageView
     private lateinit var miniText: TextView
-    private lateinit var miniPlay: TextView
+    private lateinit var miniPlay: ImageView
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun round(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(24).toFloat() }
@@ -54,7 +55,12 @@ class MainActivity : Activity() {
     private fun cover(view: ImageView, url: String) {
         view.tag = url
         view.setBackgroundColor(CARD)
-        view.setImageBitmap(covers[url])
+        view.clipToOutline = true
+        view.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(10).toFloat())
+        }
+        val ready = covers[url]
+        if (ready != null) view.setImageBitmap(ready) else view.setImageDrawable(icon("note", Color.GRAY))
         if (url.isEmpty() || covers[url] != null) return
         thread {
             try {
@@ -112,16 +118,22 @@ class MainActivity : Activity() {
         }
         miniArt = ImageView(this)
         miniText = label("Nothing playing", 14f).apply { maxLines = 2 }
-        miniPlay = label("▶", 24f) { toggle() }
+        miniPlay = ImageView(this).apply { setPadding(dp(10), dp(10), dp(10), dp(10)); setOnClickListener { toggle() } }
         mini.addView(miniArt, dp(44), dp(44))
         mini.addView(miniText, LinearLayout.LayoutParams(0, -2, 1f))
-        mini.addView(miniPlay)
+        mini.addView(miniPlay, dp(44), dp(44))
+        mini.addView(ImageView(this).apply {
+            setImageDrawable(icon("next")); setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener { player?.seekToNextMediaItem() }
+        }, dp(44), dp(44))
         root.addView(mini)
         val nav = LinearLayout(this)
         val tabs = listOf("Home", "Search", "Library")
         val buttons = mutableListOf<TextView>()
         fun open(tab: String) {
-            header.text = tab
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            header.text = if (tab != "Home") tab else if (hour in 5..11) "Good morning"
+                else if (hour in 12..17) "Good afternoon" else "Good evening"
             openPlaylist = null
             searchBox.visibility = if (tab == "Search") View.VISIBLE else View.GONE
             chipBar.visibility = if (tab == "Home") View.VISIBLE else View.GONE
@@ -251,7 +263,8 @@ class MainActivity : Activity() {
     private fun refresh() {
         val song = current()
         miniText.text = song?.let { "${it.getString("title")}\n${it.optString("artist")}" } ?: "Nothing playing"
-        miniPlay.text = if (player?.isPlaying == true) "❚❚" else "▶"
+        miniPlay.setImageDrawable(icon(if (player?.isPlaying == true) "pause" else "play"))
+        (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
         cover(miniArt, song?.optString("art") ?: "")
     }
 
@@ -273,7 +286,8 @@ class MainActivity : Activity() {
                 val art = ImageView(this@MainActivity)
                 cover(art, shown[i].optString("art"))
                 val words = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, 0, 0) }
-                words.addView(label(shown[i].getString("title"), 16f).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
+                val playing = shown[i].getString("uri") == player?.currentMediaItem?.mediaId
+                words.addView(label(shown[i].getString("title"), 16f, if (playing) GREEN else Color.WHITE).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
                 words.addView(label(shown[i].optString("artist"), 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
                 row.addView(art, dp(52), dp(52))
                 row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
@@ -301,6 +315,7 @@ class MainActivity : Activity() {
                 moveTo(12f, 20f); cubicTo(-4f, 10f, 5f, -1f, 12f, 7f); cubicTo(19f, -1f, 28f, 10f, 12f, 20f); close()
             }
             when (name) {
+                "note" -> { canvas.drawCircle(9.5f, 16f, 2.5f, p); canvas.drawRect(11f, 7f, 12.5f, 16f, p); shape(11f, 7f, 17f, 9f, 17f, 11.5f, 11f, 9.5f) }
                 "heart" -> canvas.drawPath(heart(), p)
                 "heartline" -> { p.style = Paint.Style.STROKE; canvas.drawPath(heart(), p) }
                 "dislike" -> { canvas.drawRect(3f, 4f, 7f, 14f, p); shape(8f, 4f, 18f, 4f, 21f, 14f, 14f, 14f, 14f, 21f, 12f, 21f, 8f, 14f) }
@@ -532,6 +547,13 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        val picture = data?.data
+        if (request == 3 && result == RESULT_OK && picture != null) {
+            if (!Library.setCover(this, coverFor, picture))
+                Toast.makeText(this, "Couldn't open that picture", Toast.LENGTH_SHORT).show()
+            if (folders == null) show(Library.songs(this).filter { s -> source.any { it.getString("uri") == s.getString("uri") } })
+            refresh()
+        }
         if (request != 2 || result != RESULT_OK || data == null) return
         val clip = data.clipData
         val uris = if (clip != null) List(clip.itemCount) { clip.getItemAt(it).uri } else listOfNotNull(data.data)
@@ -591,6 +613,14 @@ class MainActivity : Activity() {
                     .show()
             }
         }, 2)
+        box.addView(Button(this).apply {
+            text = "Choose cover picture"
+            setOnClickListener {
+                coverFor = song.getString("uri")
+                dialog?.dismiss()
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
+            }
+        }, 1)
         dialog = AlertDialog.Builder(this).setTitle(song.getString("title"))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Close", null)
