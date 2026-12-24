@@ -396,6 +396,11 @@ class MainActivity : Activity() {
         return second
     }
 
+    override fun onResume() {
+        super.onResume()
+        syncFolders { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
+    }
+
     private fun toggle() { player?.let { if (it.isPlaying) it.pause() else it.play() } }
 
     private fun refresh() {
