@@ -122,8 +122,11 @@ object Library {
         true
     } catch (_: Exception) { false }
 
+    fun removed(c: Context): Set<String> = prefs(c).getStringSet("removed", emptySet())!!
+
     /** Removes the song from the app and its playlists, with its saved cover. */
     @Synchronized fun delete(c: Context, uri: String) {
+        prefs(c).edit().putStringSet("removed", removed(c) + uri).apply()
         val all = songs(c)
         all.find { it.getString("uri") == uri }?.let { removeFile(it.optString("art")) }
         all.removeAll { it.getString("uri") == uri }

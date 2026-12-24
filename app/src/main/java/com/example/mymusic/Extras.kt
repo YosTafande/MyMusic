@@ -135,16 +135,7 @@ fun Activity.handleTool(request: Int, data: Uri, changed: () -> Unit) {
                 4 -> {
                     val files = audioIn(data, DocumentsContract.getTreeDocumentId(data))
                     say("Found ${files.size} songs. Keep the app open while they're matched.")
-                    val have = Library.songs(this).map { fileName(Uri.parse(it.getString("uri"))) }.toSet()
-                    for (uri in files.filter { fileName(it) !in have }) {
-                        val song = Library.read(this, uri)
-                        val old = song.optString("art")
-                        Library.match(song)
-                        Library.keepArt(this, song, old)
-                        Library.save(this, song)
-                        runOnUiThread { changed() }
-                        Thread.sleep(3000)
-                    }
+                    importNew(files, changed)
                     say("Folder added")
                 }
                 5 -> {
@@ -239,5 +230,43 @@ class MusicWidget : AppWidgetProvider() {
                     Intent(c, MusicWidget::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE))
             AppWidgetManager.getInstance(c).updateAppWidget(ComponentName(c, MusicWidget::class.java), views)
         }
+    }
+}
+
+private val importing = Any()
+
+/** Adds only files that aren't in the library yet; existing songs are left as they are. */
+private fun Activity.importNew(files: List<Uri>, changed: () -> Unit) = synchronized(importing) {
+    val songs = Library.songs(this)
+    val uris = songs.map { it.getString("uri") }.toSet()
+    val names = songs.map { fileName(Uri.parse(it.getString("uri"))) }.toSet()
+    for (uri in files) {
+        if (uri.toString() in uris || fileName(uri) in names) continue
+        val song = Library.read(this, uri)
+        val old = song.optString("art")
+        Library.match(song)
+        Library.keepArt(this, song, old)
+        Library.save(this, song)
+        runOnUiThread { changed() }
+        Thread.sleep(3000)
+    }
+}
+
+@Volatile private var syncing = false
+
+/** Looks in every folder you've added for new music, skipping songs you deleted. */
+fun Activity.syncFolders(changed: () -> Unit) {
+    if (syncing) return
+    syncing = true
+    thread {
+        for (folder in contentResolver.persistedUriPermissions.map { it.uri }) {
+            if (!DocumentsContract.isTreeUri(folder)) continue
+            try {
+                val removed = Library.removed(this)
+                importNew(audioIn(folder, DocumentsContract.getTreeDocumentId(folder))
+                    .filter { it.toString() !in removed }, changed)
+            } catch (_: Exception) { }
+        }
+        syncing = false
     }
 }
