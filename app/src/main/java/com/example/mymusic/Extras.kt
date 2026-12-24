@@ -61,7 +61,7 @@ object Sound {
         }
         val presets = (0 until e.numberOfPresets).map { e.getPresetName(it.toShort()) }
         val items = listOf("Equalizer off", "Bass boost off", "Bass boost medium", "Bass boost strong") + presets
-        AlertDialog.Builder(a).setTitle("Sound").setItems(items.toTypedArray()) { _, i ->
+        a.sheet("Equalizer and bass", items.toTypedArray()) { i ->
             val edit = store(a).edit()
             when (i) {
                 0 -> edit.putInt("preset", -1)
@@ -70,15 +70,16 @@ object Sound {
             }
             edit.apply()
             apply(a)
-        }.show()
+        }
     }
 }
 
 fun Activity.toolsMenu() {
     val fade = store(this).getBoolean("fade", false)
-    val items = arrayOf("Add a whole folder", "Back up", "Restore", "Equalizer and bass",
-        if (fade) "Fade between songs: on" else "Fade between songs: off", "This week's stats", "Better genres", "App colors")
-    AlertDialog.Builder(this).setItems(items) { _, i ->
+    val items = arrayOf("📁   Add a whole folder", "💾   Back up", "♻   Restore", "🎚   Equalizer and bass",
+        if (fade) "🌊   Fade between songs: on" else "🌊   Fade between songs: off", "📊   This week's stats",
+        "🏷   Better genres", "🎨   App colors")
+    sheet("Tools", items) { i ->
         when (i) {
             0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
             1 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
@@ -90,7 +91,7 @@ fun Activity.toolsMenu() {
             6 -> genresFromLastFm()
             else -> colors()
         }
-    }.show()
+    }
 }
 
 private fun Activity.genresFromLastFm() {
@@ -119,10 +120,10 @@ private fun Activity.colors() {
     val names = arrayOf("Green accent", "Blue accent", "Purple accent", "Pink accent", "Orange accent",
         "Dark background", "Pure black background", "Navy background", "Plum background")
     val values = arrayOf("#1DB954", "#3D8BFF", "#A970FF", "#FF5C9A", "#FF8A3D", "#0B0B0F", "#000000", "#0B1426", "#1A0D1C")
-    AlertDialog.Builder(this).setTitle("App colors").setItems(names) { _, i ->
+    sheet("App colors", names) { i ->
         store(this).edit().putInt(if (i < 5) "accent" else "bg", android.graphics.Color.parseColor(values[i])).apply()
         recreate()
-    }.show()
+    }
 }
 
 private fun Activity.stats() {
@@ -134,9 +135,8 @@ private fun Activity.stats() {
     fun top(key: String) = played.map { it.optString(key) }.filter { it.isNotEmpty() }
         .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5)
         .joinToString("\n") { "${it.key}: ${it.value}" }
-    AlertDialog.Builder(this).setTitle("Last 7 days: ${played.size} plays")
-        .setMessage("Songs\n${top("title")}\n\nArtists\n${top("artist")}\n\nGenres\n${top("genre")}")
-        .setPositiveButton("Close", null).show()
+    val lines = listOf("SONGS") + top("title").lines() + "ARTISTS" + top("artist").lines() + "GENRES" + top("genre").lines()
+    sheet("📊   Last 7 days: ${played.size} plays", lines.toTypedArray()) { }
 }
 
 private fun Context.fileName(uri: Uri): String = try {
@@ -377,4 +377,33 @@ fun Activity.share(song: JSONObject) {
     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/*")
         .putExtra(Intent.EXTRA_STREAM, Uri.parse(song.getString("uri")))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share song"))
+}
+
+/** A rounded menu that slides up from the bottom, matching the song menu. */
+fun Activity.sheet(title: String, items: Array<String>, onPick: (Int) -> Unit) {
+    val density = resources.displayMetrics.density
+    fun px(v: Int) = (v * density).toInt()
+    val dialog = android.app.Dialog(this, android.R.style.Theme_Material_Dialog_NoActionBar)
+    val box = android.widget.LinearLayout(this).apply {
+        orientation = android.widget.LinearLayout.VERTICAL; setPadding(px(16), px(16), px(16), px(20))
+        background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(0xFF1C1C24.toInt()); cornerRadius = px(24).toFloat()
+        }
+    }
+    fun row(text: String, size: Float, color: Int): android.view.View {
+        val view = android.widget.TextView(this)
+        view.text = text; view.textSize = size; view.setTextColor(color); view.setPadding(px(10), px(13), px(10), px(13))
+        box.addView(view, -1, -2)
+        return view
+    }
+    row(title, 19f, -1)
+    items.forEachIndexed { i, item -> row(item, 16f, 0xFFD8D8E0.toInt()).setOnClickListener { dialog.dismiss(); onPick(i) } }
+    dialog.setContentView(android.widget.ScrollView(this).apply { addView(box) })
+    dialog.window?.apply {
+        setBackgroundDrawableResource(android.R.color.transparent)
+        setGravity(android.view.Gravity.BOTTOM)
+        attributes.windowAnimations = android.R.style.Animation_InputMethod
+    }
+    dialog.show()
+    dialog.window?.setLayout(-1, -2)
 }
