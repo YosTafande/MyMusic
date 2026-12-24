@@ -176,7 +176,7 @@ class MainActivity : Activity() {
 
         list.setOnItemClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) play(i) else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
+            if (names == null) { if (doubleTap(shown[i].getString("uri"))) play(i) } else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
                 openList(names[i - 1])
                 if (shown.isEmpty()) addSongs(names[i - 1])
             }
@@ -206,33 +206,63 @@ class MainActivity : Activity() {
 
     private fun showQueue() {
         val p = player ?: return
-        val start = p.currentMediaItemIndex
-        val names = (start until p.mediaItemCount).map {
-            val m = p.getMediaItemAt(it).mediaMetadata
-            (if (it == start) "▶ " else "") + "${m.title}\n${m.artist}"
-        }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Queue (tap to edit)")
-            .setItems(names) { _, i -> editQueue(start + i) }
-            .setPositiveButton("Close", null).show()
-    }
+        val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true
+            setBackgroundColor(BG); setPadding(dp(16), dp(8), dp(12), 0)
+        }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(label("Queue", 26f).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(chip("Done") { dialog.dismiss() })
+        page.addView(top)
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroller = ScrollView(this).apply { addView(rows) }
+        page.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
+        val songs = Library.songs(this).associateBy { it.getString("uri") }
 
-    private fun editQueue(at: Int) {
-        val p = player ?: return
-        val current = p.currentMediaItemIndex
-        val actions = mutableListOf("Play now")
-        if (at > current + 1) actions.add("Move up")
-        if (at > current && at < p.mediaItemCount - 1) actions.add("Move down")
-        if (at != current) actions.add("Remove")
-        AlertDialog.Builder(this).setTitle(p.getMediaItemAt(at).mediaMetadata.title)
-            .setItems(actions.toTypedArray()) { _, i ->
-                when (actions[i]) {
-                    "Play now" -> { p.seekTo(at, 0); p.play() }
-                    "Move up" -> p.moveMediaItem(at, at - 1)
-                    "Move down" -> p.moveMediaItem(at, at + 1)
-                    "Remove" -> p.removeMediaItem(at)
+        fun draw() {
+            rows.removeAllViews()
+            val current = p.currentMediaItemIndex
+            for (at in current until p.mediaItemCount) {
+                if (at == current) rows.addView(label("Now playing", 13f, Color.GRAY))
+                if (at == current + 1) rows.addView(label("Next up", 13f, Color.GRAY).apply { setPadding(dp(8), dp(18), 0, dp(6)) })
+                val song = songs[p.getMediaItemAt(at).mediaId] ?: continue
+                val row = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), 0, dp(8))
+                    if (at == current) background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(14).toFloat() }
+                    setOnClickListener { if (doubleTap("queue$at")) { p.seekTo(at, 0); p.play(); rows.post { draw() } } }
                 }
-                showQueue()
-            }.show()
+                val art = ImageView(this)
+                cover(art, song.optString("art"))
+                row.addView(art, dp(48), dp(48))
+                val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, 0, 0) }
+                words.addView(label(song.getString("title"), 15f, if (at == current) GREEN else Color.WHITE).apply {
+                    maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(8), 0, 0, 0) })
+                words.addView(label(song.optString("artist"), 12f, Color.GRAY).apply {
+                    maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(8), 0, 0, 0) })
+                row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+                fun button(name: String, onTap: () -> Unit) = row.addView(ImageView(this).apply {
+                    setImageDrawable(icon(name, Color.LTGRAY)); setPadding(dp(9), dp(9), dp(9), dp(9))
+                    setOnClickListener { onTap(); rows.post { draw() } }
+                }, dp(38), dp(38))
+                if (at > current) {
+                    if (at > current + 1) button("up") { p.moveMediaItem(at, at - 1) }
+                    if (at < p.mediaItemCount - 1) button("down") { p.moveMediaItem(at, at + 1) }
+                    button("close") { p.removeMediaItem(at) }
+                }
+                rows.addView(row, -1, -2)
+            }
+        }
+
+        // keeps the list right when the song changes while the queue is open
+        val watcher = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = draw()
+        }
+        p.addListener(watcher)
+        dialog.setOnDismissListener { p.removeListener(watcher) }
+        dialog.setContentView(page)
+        draw()
+        dialog.show()
     }
 
     private fun sort() {
@@ -354,6 +384,18 @@ class MainActivity : Activity() {
         p.prepare()
     }
 
+    private var lastTap = ""
+    private var lastTapAt = 0L
+
+    /** True on the second tap of the same thing within the system's double-tap time. */
+    private fun doubleTap(key: String): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val second = key == lastTap && now - lastTapAt <= ViewConfiguration.getDoubleTapTimeout()
+        lastTap = if (second) "" else key
+        lastTapAt = now
+        return second
+    }
+
     private fun toggle() { player?.let { if (it.isPlaying) it.pause() else it.play() } }
 
     private fun refresh() {
@@ -411,6 +453,9 @@ class MainActivity : Activity() {
                 moveTo(12f, 20f); cubicTo(-4f, 10f, 5f, -1f, 12f, 7f); cubicTo(19f, -1f, 28f, 10f, 12f, 20f); close()
             }
             when (name) {
+                "up" -> shape(12f, 6f, 20f, 16f, 4f, 16f)
+                "down" -> shape(12f, 18f, 4f, 8f, 20f, 8f)
+                "close" -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
                 "home" -> { shape(3f, 11f, 12f, 3f, 21f, 11f); canvas.drawRect(6f, 11f, 18f, 21f, p) }
                 "search" -> { p.style = Paint.Style.STROKE; canvas.drawCircle(10f, 10f, 6f, p); line(14.5f, 14.5f, 20f, 20f) }
                 "library" -> { line(5f, 4f, 5f, 20f); line(10f, 4f, 10f, 20f); line(14f, 5f, 20f, 20f) }
@@ -586,7 +631,7 @@ class MainActivity : Activity() {
             words.removeAllViews()
             lines = texts.mapIndexed { i, text ->
                 label(text, 21f, if (timed.isEmpty()) Color.WHITE else Color.GRAY) {
-                    if (i < times_.size) p.seekTo(times_[i])
+                    if (i < times_.size && doubleTap("line$i")) p.seekTo(times_[i])
                 }.apply { setPadding(0, dp(10), 0, dp(10)); words.addView(this, -1, -2) }
             }
             lineIndex = -2
