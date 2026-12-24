@@ -34,6 +34,75 @@ object Library {
     fun mood(c: Context) = prefs(c).getString("mood", "Anytime")!!
     fun setMood(c: Context, mood: String) = prefs(c).edit().putString("mood", mood).apply()
 
+    fun playlists(c: Context) = JSONObject(prefs(c).getString("playlists", "{}")!!)
+    fun savePlaylists(c: Context, p: JSONObject) = prefs(c).edit().putString("playlists", p.toString()).apply()
+    fun playlist(c: Context, name: String): List<JSONObject> {
+        val a = playlists(c).optJSONArray(name) ?: return emptyList()
+        val byUri = songs(c).associateBy { it.getString("uri") }
+        return (0 until a.length()).mapNotNull { byUri[a.getString(it)] }
+    }
+    fun toggleInPlaylist(c: Context, name: String, uri: String) {
+        val p = playlists(c)
+        val a = p.optJSONArray(name) ?: JSONArray()
+        val uris = MutableList(a.length()) { a.getString(it) }
+        if (!uris.remove(uri)) uris.add(uri)
+        savePlaylists(c, p.put(name, JSONArray(uris)))
+    }
+
+    /** Uses the picture stored inside the file, if it has one. */
+    fun embeddedArt(c: Context, song: JSONObject) {
+        val m = MediaMetadataRetriever()
+        try {
+            m.setDataSource(c, Uri.parse(song.getString("uri")))
+            val bytes = m.embeddedPicture ?: return
+            val f = java.io.File(c.filesDir, "art${song.getString("uri").hashCode()}")
+            f.writeBytes(bytes)
+            song.put("art", Uri.fromFile(f).toString())
+        } catch (_: Exception) {
+        } finally { m.release() }
+    }
+
+    private fun removeFile(art: String) {
+        if (art.startsWith("file:")) java.io.File(Uri.parse(art).path!!).delete()
+    }
+
+    /** Downloads the cover once and keeps it on the phone. Call off the main thread. */
+    fun keepArt(c: Context, song: JSONObject, old: String) {
+        val art = song.optString("art")
+        if (art.startsWith("http")) try {
+            val f = java.io.File(c.filesDir, "art${song.getString("uri").hashCode()}_${System.currentTimeMillis()}")
+            f.writeBytes(URL(art).readBytes())
+            song.put("art", Uri.fromFile(f).toString())
+        } catch (_: Exception) { }
+        if (old != song.optString("art")) removeFile(old)
+    }
+
+    /** Removes the song from the app and its playlists, with its saved cover. */
+    @Synchronized fun delete(c: Context, uri: String) {
+        val all = songs(c)
+        all.find { it.getString("uri") == uri }?.let { removeFile(it.optString("art")) }
+        all.removeAll { it.getString("uri") == uri }
+        prefs(c).edit().putString("songs", JSONArray(all).toString()).apply()
+        val p = playlists(c)
+        for (name in p.keys().asSequence().toList()) {
+            val a = p.getJSONArray(name)
+            p.put(name, JSONArray(List(a.length()) { a.getString(it) }.filter { it != uri }))
+        }
+        savePlaylists(c, p)
+    }
+
+    /** The timed lyric line at this position, or "" if there is none. */
+    fun line(synced: String, ms: Long): String {
+        var current = ""
+        for (row in synced.lineSequence()) {
+            val m = Regex("""\[(\d+):(\d+(?:\.\d+)?)](.*)""").find(row) ?: continue
+            val (min, sec, words) = m.destructured
+            if (min.toInt() * 60000 + (sec.toDouble() * 1000).toLong() > ms) break
+            current = words.trim()
+        }
+        return current
+    }
+
     fun clean(name: String) = name.substringBeforeLast('.')
         .replace('_', ' ')
         .replace(Regex("""[(\[][^)\]]*(official|video|audio|lyric|HD|4K|\d+kbps)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE), "")
@@ -58,28 +127,44 @@ object Library {
         } catch (_: Exception) {
         } finally { m.release() }
         val name = if (title.isNullOrBlank()) clean(file) else title
-        return JSONObject().put("uri", uri.toString()).put("title", name)
+        val song = JSONObject().put("uri", uri.toString()).put("title", name)
             .put("artist", artist ?: "").put("genre", genre ?: "")
             .put("query", listOfNotNull(artist, name).joinToString(" "))
+        val length = MediaMetadataRetriever()
+        try {
+            length.setDataSource(c, uri)
+            song.put("seconds", (length.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L) / 1000)
+        } catch (_: Exception) {
+        } finally { length.release() }
+        embeddedArt(c, song)
+        return song
     }
 
     /** Looks up details on iTunes and lyrics on LRCLIB. Call off the main thread. */
+    private fun search(term: String) = JSONObject(URL("https://itunes.apple.com/search?entity=song&limit=1&term=" +
+        Uri.encode(term)).readText()).getJSONArray("results")
+
     fun match(song: JSONObject) {
         try {
-            val r = JSONObject(URL("https://itunes.apple.com/search?entity=song&limit=1&term=" +
-                Uri.encode(song.getString("query"))).readText()).getJSONArray("results")
+            var r = search(song.getString("query"))
+            if (r.length() == 0) r = search(song.getString("query")
+                .replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim())
             if (r.length() == 0) return
             val t = r.getJSONObject(0)
             song.put("title", t.getString("trackName")).put("artist", t.getString("artistName"))
                 .put("album", t.optString("collectionName")).put("genre", t.optString("primaryGenreName"))
                 .put("art", t.optString("artworkUrl100").replace("100x100", "600x600"))
             song.remove("lyrics")
+            song.remove("synced")
             val l = JSONArray(URL("https://lrclib.net/api/search?track_name=" + Uri.encode(t.getString("trackName")) +
                 "&artist_name=" + Uri.encode(t.getString("artistName"))).readText())
-            for (i in 0 until l.length()) {
-                val o = l.getJSONObject(i)
-                if (!o.isNull("plainLyrics")) { song.put("lyrics", o.getString("plainLyrics")); break }
-            }
+            val seconds = song.optInt("seconds")
+            fun gap(o: JSONObject) = if (seconds == 0) 0.0 else Math.abs(o.optDouble("duration", 0.0) - seconds)
+            val best = List(l.length()) { l.getJSONObject(it) }.filter { !it.isNull("plainLyrics") }
+                .minByOrNull { gap(it) + if (it.isNull("syncedLyrics")) 3 else 0 } ?: return
+            song.put("lyrics", best.getString("plainLyrics"))
+            // timed lyrics are only usable when the track length agrees with this file
+            if (!best.isNull("syncedLyrics") && gap(best) <= 4) song.put("synced", best.getString("syncedLyrics"))
         } catch (_: Exception) { }
     }
 
