@@ -27,6 +27,13 @@ object Library {
 
     @Synchronized fun count(c: Context, uri: String, key: String) {
         val s = songs(c).find { it.getString("uri") == uri } ?: return
+        if (key == "plays") {
+            val log = JSONArray(prefs(c).getString("log", "[]"))
+            val cutoff = System.currentTimeMillis() - 14 * 86_400_000L
+            val kept = (0 until log.length()).map { log.getJSONObject(it) }.filter { it.getLong("t") > cutoff }
+            val entry = JSONObject().put("t", System.currentTimeMillis()).put("uri", uri)
+            prefs(c).edit().putString("log", JSONArray(kept + entry).toString()).apply()
+        }
         session.add(Triple(System.currentTimeMillis(), s.optString("genre"), if (key == "plays") 1 else -1))
         val k = "${key}_${mood(c)}"
         save(c, s.put(key, s.optInt(key) + 1).put(k, s.optInt(k) + 1).put("last", System.currentTimeMillis()))

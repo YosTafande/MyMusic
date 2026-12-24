@@ -32,12 +32,28 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
             .build()
         running = player
+        val sessionId = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).generateAudioSessionId()
+        player.audioSessionId = sessionId
+        Sound.attach(this, sessionId)
+        val handler = android.os.Handler(player.applicationLooper)
+        handler.post(object : Runnable {
+            override fun run() {
+                if (running !== player) return
+                val on = getSharedPreferences("library", 0).getBoolean("fade", false)
+                val left = player.duration - player.currentPosition
+                player.volume = if (on && player.duration > 0)
+                    (minOf(player.currentPosition, left) / 3000f).coerceIn(0f, 1f) else 1f
+                handler.postDelayed(this, 200)
+            }
+        })
         player.addListener(object : Player.Listener {
             private var skipsInRow = 0
 
             private fun remember() {
                 val id = player.currentMediaItem?.mediaId ?: return
                 Library.saveLast(this@PlaybackService, id, player.currentPosition)
+                MusicWidget.draw(this@PlaybackService,
+                    player.currentMediaItem?.mediaMetadata?.title?.toString() ?: "My Music", player.isPlaying)
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) = remember()
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = remember()

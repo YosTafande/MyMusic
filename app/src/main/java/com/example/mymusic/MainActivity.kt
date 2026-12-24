@@ -107,6 +107,7 @@ class MainActivity : Activity() {
         chips.addView(chip("Genres") { pickGenre() })
         chips.addView(chip("Sort") { sort() })
         chips.addView(chip("+ Add") { pick() })
+        chips.addView(chip("Tools") { toolsMenu() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
         list = ListView(this).apply { divider = null }
@@ -654,6 +655,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
         val picture = data?.data
+        if (request in 4..6) {
+            if (result == RESULT_OK && picture != null)
+                handleTool(request, picture) { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
+            return
+        }
         if (request == 3 && result == RESULT_OK && picture != null) {
             if (!Library.setCover(this, coverFor, picture))
                 Toast.makeText(this, "Couldn't open that picture", Toast.LENGTH_SHORT).show()
