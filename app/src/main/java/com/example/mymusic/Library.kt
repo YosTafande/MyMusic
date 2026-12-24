@@ -77,6 +77,22 @@ object Library {
         if (old != song.optString("art")) removeFile(old)
     }
 
+    /** Saves a picture you chose as the song's cover, shrunk to a sensible size. */
+    fun setCover(c: Context, uri: String, picture: Uri): Boolean = try {
+        fun open() = c.contentResolver.openInputStream(picture)!!
+        val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open().use { android.graphics.BitmapFactory.decodeStream(it, null, size) }
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = maxOf(1, maxOf(size.outWidth, size.outHeight) / 800) }
+        val bitmap = open().use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }!!
+        val f = java.io.File(c.filesDir, "art${uri.hashCode()}_${System.currentTimeMillis()}")
+        f.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        songs(c).find { it.getString("uri") == uri }?.let {
+            removeFile(it.optString("art"))
+            save(c, it.put("art", Uri.fromFile(f).toString()))
+        }
+        true
+    } catch (_: Exception) { false }
+
     /** Removes the song from the app and its playlists, with its saved cover. */
     @Synchronized fun delete(c: Context, uri: String) {
         val all = songs(c)
