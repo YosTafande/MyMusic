@@ -390,14 +390,32 @@ fun Activity.sheet(title: String, items: Array<String>, onPick: (Int) -> Unit) {
             setColor(0xFF1C1C24.toInt()); cornerRadius = px(24).toFloat()
         }
     }
-    fun row(text: String, size: Float, color: Int): android.view.View {
-        val view = android.widget.TextView(this)
-        view.text = text; view.textSize = size; view.setTextColor(color); view.setPadding(px(10), px(13), px(10), px(13))
-        box.addView(view, -1, -2)
-        return view
+    fun round(color: Int, radius: Int) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color); cornerRadius = px(radius).toFloat()
     }
-    row(title, 19f, -1)
-    items.forEachIndexed { i, item -> row(item, 16f, 0xFFD8D8E0.toInt()).setOnClickListener { dialog.dismiss(); onPick(i) } }
+    fun text(value: String, size: Float) = android.widget.TextView(this).apply {
+        text = value; textSize = size; setTextColor(-1)
+    }
+    val accent = getSharedPreferences("library", 0).getInt("accent", 0xFF1DB954.toInt())
+    box.addView(android.view.View(this).apply { background = round(0xFF77777F.toInt(), 3) },
+        android.widget.LinearLayout.LayoutParams(px(40), px(5)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
+    box.addView(text(title, 20f).apply { setPadding(px(6), px(14), 0, px(14)); typeface = android.graphics.Typeface.DEFAULT_BOLD })
+    items.forEachIndexed { i, item ->
+        val row = android.widget.LinearLayout(this).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(px(12), px(10), px(12), px(10))
+            background = round(0x12FFFFFF, 16)
+            setOnClickListener { dialog.dismiss(); onPick(i) }
+        }
+        val parts = item.split("   ", limit = 2)
+        if (parts.size == 2) row.addView(text(parts[0], 17f).apply {
+            gravity = android.view.Gravity.CENTER
+            background = round((accent and 0xFFFFFF) or 0x33000000, 14)
+        }, px(40), px(40))
+        row.addView(text(parts.last(), 16f).apply { setPadding(px(14), px(6), 0, px(6)) })
+        box.addView(row, android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(6) })
+        row.alpha = 0f; row.translationY = px(16).toFloat()
+        row.animate().alpha(1f).translationY(0f).setStartDelay(minOf(i, 8) * 30L).setDuration(180)
+    }
     dialog.setContentView(android.widget.ScrollView(this).apply { addView(box) })
     dialog.window?.apply {
         setBackgroundDrawableResource(android.R.color.transparent)
