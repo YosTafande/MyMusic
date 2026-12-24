@@ -34,6 +34,13 @@ class PlaybackService : MediaSessionService() {
         running = player
         player.addListener(object : Player.Listener {
             private var skipsInRow = 0
+
+            private fun remember() {
+                val id = player.currentMediaItem?.mediaId ?: return
+                Library.saveLast(this@PlaybackService, id, player.currentPosition)
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) = remember()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = remember()
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // the timer is used up once it has stopped the music
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) player.pauseAtEndOfMediaItems = false
