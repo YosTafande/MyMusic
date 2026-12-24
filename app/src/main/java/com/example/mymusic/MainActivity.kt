@@ -108,11 +108,11 @@ class MainActivity : Activity() {
         chips.addView(chip("All") { show(Library.songs(this)) })
         lateinit var mood: TextView
         mood = chip("Mood: ${Library.mood(this)}") {
-            AlertDialog.Builder(this).setItems(Library.moods) { _, i ->
+            sheet("Mood", Library.moods) { i ->
                 Library.setMood(this, Library.moods[i])
                 mood.text = "Mood: ${Library.moods[i]}"
                 player?.let { reorderUpcoming(this, it) }
-            }.show()
+            }
         }
         chips.addView(mood)
         chips.addView(chip("Liked songs") { show(Library.songs(this).filter { it.optInt("liked") == 1 }) })
@@ -319,8 +319,7 @@ class MainActivity : Activity() {
     }
 
     private fun sort() {
-        AlertDialog.Builder(this).setTitle("Sort by")
-            .setItems(arrayOf("Title", "Artist", "Newest added", "Most played")) { _, i ->
+        sheet("Sort by", arrayOf("🔤   Title", "🎤   Artist", "🆕   Newest added", "🔥   Most played")) { i ->
                 val songs = Library.songs(this)
                 show(when (i) {
                     0 -> songs.sortedBy { it.getString("title").lowercase() }
@@ -328,7 +327,7 @@ class MainActivity : Activity() {
                     2 -> songs.reversed()
                     else -> songs.sortedByDescending { it.optInt("plays") }
                 })
-            }.show()
+            }
     }
 
     private fun playNext(song: JSONObject) {
@@ -346,10 +345,9 @@ class MainActivity : Activity() {
     private fun pickGenre() {
         val genres = Library.songs(this).map { it.optString("genre") }.filter { it.isNotEmpty() }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
-        AlertDialog.Builder(this).setTitle("Genres")
-            .setItems(genres.map { "${it.key} (${it.value})" }.toTypedArray()) { _, i ->
+        sheet("Genres", genres.map { "🏷   ${it.key} (${it.value})" }.toTypedArray()) { i ->
                 show(Library.recommended(this).filter { it.optString("genre") == genres[i].key })
-            }.show()
+            }
     }
 
     private fun openList(name: String) {
@@ -404,14 +402,14 @@ class MainActivity : Activity() {
         val items = (names.map { n ->
             if (Library.playlist(this, n).any { it.getString("uri") == uri }) "Remove from $n" else "Add to $n"
         } + "+ New playlist").toTypedArray()
-        AlertDialog.Builder(this).setItems(items) { _, i ->
+        sheet("Playlists", items) { i ->
             val done = { name: String ->
                 Library.toggleInPlaylist(this, name, uri)
                 openPlaylist?.let { show(Library.playlist(this, it)) }
                 if (folders != null) showPlaylists()
             }
             if (i < names.size) done(names[i]) else newPlaylist(done)
-        }.show()
+        }
     }
 
     private fun delete(uri: String) {
@@ -640,44 +638,8 @@ class MainActivity : Activity() {
         }
         page.addView(pills, -1, -2)
 
-        val bar = SeekBar(this).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            thumbTintList = progressTintList
-        }
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, value: Int, fromUser: Boolean) { if (fromUser) p.seekTo(value * 1000L) }
-            override fun onStartTrackingTouch(s: SeekBar) {}
-            override fun onStopTrackingTouch(s: SeekBar) {}
-        })
-        // moving bars from the audio itself; Android asks for the microphone permission for this
-        var scope: android.media.audiofx.Visualizer? = null
-        val samples = ByteArray(android.media.audiofx.Visualizer.getCaptureSizeRange()[0])
-        val wave = object : View(this) {
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            override fun onDraw(canvas: Canvas) {
-                val v = scope ?: return
-                if (p.isPlaying) v.getWaveForm(samples)
-                paint.color = GREEN
-                val count = 40
-                val step = width / count.toFloat()
-                for (i in 0 until count) {
-                    val loud = if (p.isPlaying) Math.abs((samples[i * samples.size / count].toInt() and 255) - 128) / 128f else 0f
-                    val half = dp(1) + loud * height / 2
-                    canvas.drawRoundRect(i * step + step * 0.2f, height / 2 - half, i * step + step * 0.8f, height / 2 + half, step, step, paint)
-                }
-                postInvalidateDelayed(50)
-            }
-        }
-        fun listen() {
-            try {
-                scope = android.media.audiofx.Visualizer(Sound.session).apply { captureSize = samples.size; enabled = true }
-                wave.invalidate()
-            } catch (_: Exception) { }
-        }
-        if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) listen()
-        else requestPermissions(arrayOf("android.permission.RECORD_AUDIO"), 9)
-        page.addView(wave, -1, dp(36))
-        page.addView(bar, -1, -2)
+        val bar = WaveBar(this, GREEN) { if (p.duration > 0) p.seekTo((it * p.duration).toLong()) }
+        page.addView(bar, -1, dp(56))
         val elapsed = label("0:00", 12f, Color.LTGRAY)
         val total = label("0:00", 12f, Color.LTGRAY).apply { gravity = Gravity.END }
         val times = LinearLayout(this)
@@ -721,6 +683,7 @@ class MainActivity : Activity() {
         fun load(song: JSONObject) {
             title.text = song.getString("title"); artist.text = song.optString("artist")
             showLiked(song)
+            bar.load(song.getString("uri"))
             cover(art, song.optString("art"))
             val timed = Regex("""\[(\d+):(\d+(?:\.\d+)?)](.*)""").findAll(song.optString("synced")).map {
                 val (m, s, text) = it.destructured
@@ -764,7 +727,7 @@ class MainActivity : Activity() {
                     lineIndex = now
                 }
                 if (p.duration > 0) {
-                    bar.max = (p.duration / 1000).toInt(); bar.progress = (p.currentPosition / 1000).toInt()
+                    bar.progress = p.currentPosition.toFloat() / p.duration
                     total.text = clock(p.duration)
                 }
                 elapsed.text = clock(p.currentPosition)
@@ -779,7 +742,7 @@ class MainActivity : Activity() {
                 ticker.postDelayed(this, 300)
             }
         }
-        dialog.setOnDismissListener { ticker.removeCallbacks(tick); scope?.release(); scope = null; refresh(); if (folders == null) show(source) }
+        dialog.setOnDismissListener { ticker.removeCallbacks(tick); refresh(); if (folders == null) show(source) }
         dialog.window?.attributes?.windowAnimations = android.R.style.Animation_InputMethod
         dialog.show()
         tick.run()
@@ -970,7 +933,7 @@ class MainActivity : Activity() {
             return
         }
         val names = found.map { "${it.optString("trackName")}\n${it.optString("artistName")}" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Which one is it?").setItems(names) { _, i ->
+        sheet("Which one is it?", names) { i ->
             thread {
                 val old = song.optString("art")
                 Library.apply(song, found[i])
@@ -978,7 +941,7 @@ class MainActivity : Activity() {
                 Library.save(this, song)
                 runOnUiThread { show(Library.songs(this)); refresh() }
             }
-        }.show()
+        }
     }
 
     private fun findLyrics(song: JSONObject) {
@@ -1005,14 +968,13 @@ class MainActivity : Activity() {
 
     private fun sleepTimer() {
         val minutes = intArrayOf(0, -1, 15, 30, 45, 60)
-        AlertDialog.Builder(this).setTitle("Stop music after")
-            .setItems(arrayOf("Off", "End of this song", "15 minutes", "30 minutes", "45 minutes", "1 hour")) { _, i ->
+        sheet("🌙   Stop music after", arrayOf("Off", "End of this song", "15 minutes", "30 minutes", "45 minutes", "1 hour")) { i ->
                 PlaybackService.sleep(minutes[i])
                 Toast.makeText(this, when (i) {
                     0 -> "Sleep timer off"
                     1 -> "Stopping after this song"
                     else -> "Stopping in ${minutes[i]} minutes"
                 }, Toast.LENGTH_SHORT).show()
-            }.show()
+            }
     }
 }
