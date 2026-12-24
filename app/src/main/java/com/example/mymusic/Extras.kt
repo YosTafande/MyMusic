@@ -315,64 +315,6 @@ fun Activity.syncFolders(changed: () -> Unit) {
     }
 }
 
-/** Writes lyrics by sending the song's audio to Groq's Whisper service with the user's own key. */
-fun Activity.transcribe(song: JSONObject) {
-    val box = android.widget.EditText(this).apply {
-        setText(store(context).getString("groqKey", "")); hint = "Groq API key"; setSingleLine()
-        inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-    }
-    AlertDialog.Builder(this).setTitle("Write lyrics from audio")
-        .setMessage("This uploads the song to Groq. Results can have mistakes and replace the current lyrics.")
-        .setView(box).setNegativeButton("Cancel", null)
-        .setPositiveButton("Start") { _, _ ->
-            val key = box.text.toString().trim()
-            store(this).edit().putString("groqKey", key).apply()
-            Toast.makeText(this, "Listening… keep the app open", Toast.LENGTH_LONG).show()
-            thread {
-                val message = try { upload(song, key) } catch (_: Exception) { "Couldn't do that. Check your internet." }
-                runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
-            }
-        }.show()
-}
-
-private fun Activity.upload(song: JSONObject, key: String): String {
-    val uri = Uri.parse(song.getString("uri"))
-    val size = contentResolver.openAssetFileDescriptor(uri, "r")!!.use { it.length }
-    if (size > 25_000_000) return "This file is over the 25 MB limit"
-    val boundary = "mymusic${System.currentTimeMillis()}"
-    val type = if (fileName(uri).lowercase().endsWith(".mp3")) "mp3" else "m4a"
-    val link = java.net.URL("https://api.groq.com/openai/v1/audio/transcriptions").openConnection() as java.net.HttpURLConnection
-    link.doOutput = true
-    link.setRequestProperty("Authorization", "Bearer $key")
-    link.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-    link.outputStream.use { out ->
-        fun text(s: String) = out.write(s.toByteArray())
-        for ((name, value) in listOf("model" to "whisper-large-v3", "response_format" to "verbose_json"))
-            text("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n")
-        text("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.$type\"\r\n" +
-            "Content-Type: application/octet-stream\r\n\r\n")
-        contentResolver.openInputStream(uri)!!.use { it.copyTo(out) }
-        text("\r\n--$boundary--\r\n")
-    }
-    if (link.responseCode == 401) return "Groq didn't accept that key"
-    if (link.responseCode != 200) return "Groq returned error ${link.responseCode}"
-    val parts = JSONObject(link.inputStream.use { it.readBytes().decodeToString() }).getJSONArray("segments")
-    if (parts.length() == 0) return "No words were heard"
-    val plain = StringBuilder()
-    val timed = StringBuilder()
-    for (i in 0 until parts.length()) {
-        val part = parts.getJSONObject(i)
-        val words = part.getString("text").trim()
-        val start = part.getDouble("start")
-        plain.appendLine(words)
-        // Locale.US keeps the digits readable on phones set to Arabic
-        timed.appendLine(String.format(java.util.Locale.US, "[%02d:%05.2f] %s", (start / 60).toInt(), start % 60, words))
-    }
-    val fresh = Library.songs(this).find { it.getString("uri") == song.getString("uri") } ?: return "Song was deleted"
-    Library.save(this, fresh.put("lyrics", plain.toString()).put("synced", timed.toString()))
-    return "Lyrics saved. Reopen the player to see them."
-}
-
 fun Activity.share(song: JSONObject) {
     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/*")
         .putExtra(Intent.EXTRA_STREAM, Uri.parse(song.getString("uri")))
