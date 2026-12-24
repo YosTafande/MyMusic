@@ -18,8 +18,8 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
-private val BG = Color.parseColor("#121212")
-private val CARD = Color.parseColor("#282828")
+private val BG = Color.parseColor("#0B0B0F")
+private val CARD = Color.parseColor("#1C1C24")
 private val GREEN = Color.parseColor("#1DB954")
 
 class MainActivity : Activity() {
@@ -48,7 +48,9 @@ class MainActivity : Activity() {
         }
 
     private fun chip(value: String, onTap: () -> Unit) = label(value, 14f, Color.WHITE, onTap).apply {
-        background = round(CARD); setPadding(dp(16), dp(8), dp(16), dp(8))
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(GREEN), round(CARD), null)
+        setPadding(dp(18), dp(10), dp(18), dp(10))
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
     }
 
@@ -93,6 +95,10 @@ class MainActivity : Activity() {
         }
         root.addView(searchBox)
         val chips = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
+        chips.addView(chip("▶ Play all") {
+            if (folders == null && shown.isNotEmpty()) play(0)
+            else Toast.makeText(this, "Open a list of songs first", Toast.LENGTH_SHORT).show()
+        })
         chips.addView(chip("All") { show(Library.songs(this)) })
         lateinit var mood: TextView
         mood = chip("Mood: ${Library.mood(this)}") {
@@ -127,7 +133,18 @@ class MainActivity : Activity() {
             setImageDrawable(icon("next")); setPadding(dp(10), dp(10), dp(10), dp(10))
             setOnClickListener { player?.seekToNextMediaItem() }
         }, dp(44), dp(44))
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000; progressTintList = android.content.res.ColorStateList.valueOf(GREEN)
+        }
+        root.addView(progress, -1, dp(3))
         root.addView(mini)
+        progress.post(object : Runnable {
+            override fun run() {
+                val p = player
+                progress.progress = if (p != null && p.duration > 0) (p.currentPosition * 1000 / p.duration).toInt() else 0
+                progress.postDelayed(this, 500)
+            }
+        })
         val nav = LinearLayout(this)
         val tabs = listOf("Home", "Search", "Library")
         val buttons = mutableListOf<TextView>()
@@ -140,10 +157,17 @@ class MainActivity : Activity() {
             chipBar.visibility = if (tab == "Home") View.VISIBLE else View.GONE
             searchBox.setText("")
             if (tab == "Library") showPlaylists() else show(Library.songs(this))
-            buttons.forEachIndexed { i, b -> b.setTextColor(if (tabs[i] == tab) GREEN else Color.GRAY) }
+            buttons.forEachIndexed { i, b ->
+                val color = if (tabs[i] == tab) GREEN else Color.GRAY
+                b.setTextColor(color)
+                val picture = icon(tabs[i].lowercase(), color).apply { setBounds(0, 0, dp(22), dp(22)) }
+                b.setCompoundDrawables(null, picture, null, null)
+            }
         }
         for (tab in tabs) {
             val b = label(tab, 14f) { open(tab) }.apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)) }
+            val picture = icon(tab.lowercase(), Color.GRAY).apply { setBounds(0, 0, dp(22), dp(22)) }
+            b.setCompoundDrawables(null, picture, null, null)
             buttons.add(b)
             nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
@@ -387,6 +411,9 @@ class MainActivity : Activity() {
                 moveTo(12f, 20f); cubicTo(-4f, 10f, 5f, -1f, 12f, 7f); cubicTo(19f, -1f, 28f, 10f, 12f, 20f); close()
             }
             when (name) {
+                "home" -> { shape(3f, 11f, 12f, 3f, 21f, 11f); canvas.drawRect(6f, 11f, 18f, 21f, p) }
+                "search" -> { p.style = Paint.Style.STROKE; canvas.drawCircle(10f, 10f, 6f, p); line(14.5f, 14.5f, 20f, 20f) }
+                "library" -> { line(5f, 4f, 5f, 20f); line(10f, 4f, 10f, 20f); line(14f, 5f, 20f, 20f) }
                 "note" -> { canvas.drawCircle(9.5f, 16f, 2.5f, p); canvas.drawRect(11f, 7f, 12.5f, 16f, p); shape(11f, 7f, 17f, 9f, 17f, 11.5f, 11f, 9.5f) }
                 "heart" -> canvas.drawPath(heart(), p)
                 "heartline" -> { p.style = Paint.Style.STROKE; canvas.drawPath(heart(), p) }
@@ -434,6 +461,14 @@ class MainActivity : Activity() {
         }
         val topBar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         topBar.addView(label("⌄", 30f) { dialog.dismiss() }, LinearLayout.LayoutParams(0, -2, 1f))
+        lateinit var speed: TextView
+        speed = chip("${p.playbackParameters.speed}x") {
+            val speeds = listOf(0.75f, 1f, 1.25f, 1.5f)
+            val next = speeds[(speeds.indexOf(p.playbackParameters.speed) + 1) % speeds.size]
+            p.setPlaybackSpeed(next)
+            speed.text = "${next}x"
+        }
+        topBar.addView(speed)
         topBar.addView(chip("Queue") { showQueue() })
         page.addView(topBar)
 
