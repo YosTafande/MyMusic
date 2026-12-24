@@ -288,12 +288,24 @@ object Library {
                 Uri.encode(term)).readText()).getJSONArray("results")
             return List(r.length()) { r.getJSONObject(it) }
         }
-        return try {
-            val query = song.getString("query")
-            search(query).ifEmpty {
-                search(query.replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim())
-            }.sortedByDescending { score(it, song) }
-        } catch (_: Exception) { emptyList() }
+        /** Deezer results, reshaped to look like iTunes ones. */
+        fun deezer(term: String): List<JSONObject> {
+            val r = JSONObject(URL("https://api.deezer.com/search?limit=10&q=" + Uri.encode(term)).readText()).getJSONArray("data")
+            return List(r.length()) {
+                val t = r.getJSONObject(it)
+                val album = t.getJSONObject("album")
+                JSONObject().put("trackName", t.getString("title")).put("artistName", t.getJSONObject("artist").getString("name"))
+                    .put("collectionName", album.optString("title")).put("artworkUrl100", album.optString("cover_xl"))
+                    .put("trackTimeMillis", t.optLong("duration") * 1000).put("source", "Deezer")
+            }
+        }
+        val query = song.getString("query")
+        val loose = query.replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim()
+        // each source may fail or find nothing without affecting the other
+        val found = listOf(::search, ::deezer).flatMap { source ->
+            try { source(query).ifEmpty { source(loose) } } catch (_: Exception) { emptyList() }
+        }
+        return found.sortedByDescending { score(it, song) }
     }
 
     /** Only accepts a result that resembles the file; otherwise the file's own name is kept. */

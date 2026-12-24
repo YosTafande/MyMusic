@@ -968,7 +968,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "No results. Try another spelling or Just rename.", Toast.LENGTH_LONG).show()
             return
         }
-        val names = found.map { "${it.optString("trackName")}\n${it.optString("artistName")}" }.toTypedArray()
+        val names = found.map { "${it.optString("trackName")}\n${it.optString("artistName")} · ${it.optString("source", "iTunes")}" }.toTypedArray()
         sheet("Which one is it?", names) { i ->
             thread {
                 val old = song.optString("art")
