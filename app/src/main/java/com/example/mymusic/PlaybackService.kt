@@ -33,6 +33,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         running = player
         player.addListener(object : Player.Listener {
+            private var skipsInRow = 0
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // the timer is used up once it has stopped the music
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) player.pauseAtEndOfMediaItems = false
@@ -40,9 +41,16 @@ class PlaybackService : MediaSessionService() {
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 val id = old.mediaItem?.mediaId ?: return
                 if (old.mediaItemIndex == new.mediaItemIndex) return
+                val skipped = reason == Player.DISCONTINUITY_REASON_SEEK && old.positionMs < 30000
+                skipsInRow = if (skipped) skipsInRow + 1 else 0
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) Library.count(this@PlaybackService, id, "plays")
                 else if (reason == Player.DISCONTINUITY_REASON_SEEK)
                     Library.count(this@PlaybackService, id, if (old.positionMs < 30000) "skips" else "plays")
+                // two skips in a row: the current order isn't working
+                if (skipsInRow >= 2 && Library.smart(this@PlaybackService)) {
+                    skipsInRow = 0
+                    android.os.Handler(player.applicationLooper).post { reorderUpcoming(this@PlaybackService, player) }
+                }
             }
         })
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {

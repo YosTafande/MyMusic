@@ -94,18 +94,18 @@ class MainActivity : Activity() {
         root.addView(searchBox)
         val chips = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
         chips.addView(chip("All") { show(Library.songs(this)) })
-        chips.addView(chip("For you") { show(Library.recommended(this)) })
         lateinit var mood: TextView
         mood = chip("Mood: ${Library.mood(this)}") {
             AlertDialog.Builder(this).setItems(Library.moods) { _, i ->
                 Library.setMood(this, Library.moods[i])
                 mood.text = "Mood: ${Library.moods[i]}"
-                show(Library.recommended(this))
+                player?.let { reorderUpcoming(this, it) }
             }.show()
         }
         chips.addView(mood)
         chips.addView(chip("Liked songs") { show(Library.songs(this).filter { it.optInt("liked") == 1 }) })
         chips.addView(chip("Genres") { pickGenre() })
+        chips.addView(chip("Sort") { sort() })
         chips.addView(chip("+ Add") { pick() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
@@ -176,6 +176,62 @@ class MainActivity : Activity() {
             refresh()
         }, mainExecutor)
         open("Home")
+    }
+
+    private fun showQueue() {
+        val p = player ?: return
+        val start = p.currentMediaItemIndex
+        val names = (start until p.mediaItemCount).map {
+            val m = p.getMediaItemAt(it).mediaMetadata
+            (if (it == start) "▶ " else "") + "${m.title}\n${m.artist}"
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Queue (tap to edit)")
+            .setItems(names) { _, i -> editQueue(start + i) }
+            .setPositiveButton("Close", null).show()
+    }
+
+    private fun editQueue(at: Int) {
+        val p = player ?: return
+        val current = p.currentMediaItemIndex
+        val actions = mutableListOf("Play now")
+        if (at > current + 1) actions.add("Move up")
+        if (at > current && at < p.mediaItemCount - 1) actions.add("Move down")
+        if (at != current) actions.add("Remove")
+        AlertDialog.Builder(this).setTitle(p.getMediaItemAt(at).mediaMetadata.title)
+            .setItems(actions.toTypedArray()) { _, i ->
+                when (actions[i]) {
+                    "Play now" -> { p.seekTo(at, 0); p.play() }
+                    "Move up" -> p.moveMediaItem(at, at - 1)
+                    "Move down" -> p.moveMediaItem(at, at + 1)
+                    "Remove" -> p.removeMediaItem(at)
+                }
+                showQueue()
+            }.show()
+    }
+
+    private fun sort() {
+        AlertDialog.Builder(this).setTitle("Sort by")
+            .setItems(arrayOf("Title", "Artist", "Newest added", "Most played")) { _, i ->
+                val songs = Library.songs(this)
+                show(when (i) {
+                    0 -> songs.sortedBy { it.getString("title").lowercase() }
+                    1 -> songs.sortedBy { it.optString("artist").lowercase() }
+                    2 -> songs.reversed()
+                    else -> songs.sortedByDescending { it.optInt("plays") }
+                })
+            }.show()
+    }
+
+    private fun playNext(song: JSONObject) {
+        val p = player ?: return
+        val uri = song.getString("uri")
+        if (p.currentMediaItem == null || p.currentMediaItem?.mediaId == uri) {
+            Toast.makeText(this, "Start a different song first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        for (i in p.mediaItemCount - 1 downTo 0) if (p.getMediaItemAt(i).mediaId == uri) p.removeMediaItem(i)
+        p.addMediaItem(p.currentMediaItemIndex + 1, item(song))
+        Toast.makeText(this, "Playing next", Toast.LENGTH_SHORT).show()
     }
 
     private fun pickGenre() {
@@ -360,7 +416,10 @@ class MainActivity : Activity() {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setPadding(dp(24), dp(8), dp(24), dp(16))
         }
-        page.addView(label("⌄", 30f) { dialog.dismiss() })
+        val topBar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        topBar.addView(label("⌄", 30f) { dialog.dismiss() }, LinearLayout.LayoutParams(0, -2, 1f))
+        topBar.addView(chip("Queue") { showQueue() })
+        page.addView(topBar)
 
         val side = minOf(resources.displayMetrics.widthPixels - dp(48), resources.displayMetrics.heightPixels * 45 / 100)
         val art = ImageView(this)
@@ -436,7 +495,7 @@ class MainActivity : Activity() {
 
         lateinit var shuffle: ImageView
         lateinit var repeat: ImageView
-        shuffle = iconButton("shuffle", 48, 12) { p.shuffleModeEnabled = !p.shuffleModeEnabled }
+        shuffle = iconButton("shuffle", 48, 12) { smartShuffle() }
         repeat = iconButton("repeat", 48, 12) {
             p.repeatMode = when (p.repeatMode) {
                 Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -512,7 +571,7 @@ class MainActivity : Activity() {
                 }
                 elapsed.text = clock(p.currentPosition)
                 play.setImageDrawable(icon(if (p.isPlaying) "pause" else "play", BG))
-                shuffle.alpha = if (p.shuffleModeEnabled) 1f else 0.4f
+                shuffle.alpha = if (Library.smart(this@MainActivity)) 1f else 0.4f
                 repeat.alpha = if (p.repeatMode == Player.REPEAT_MODE_OFF) 0.4f else 1f
                 repeat.setImageDrawable(icon("repeat", if (p.repeatMode == Player.REPEAT_MODE_ONE) GREEN else Color.WHITE))
                 ticker.postDelayed(this, 300)
@@ -523,17 +582,49 @@ class MainActivity : Activity() {
         tick.run()
     }
 
+    private var queue = listOf<JSONObject>()
+
+    private fun item(s: JSONObject): MediaItem {
+        val meta = MediaMetadata.Builder().setTitle(s.getString("title")).setArtist(s.optString("artist"))
+            .setAlbumTitle(s.optString("album"))
+        if (s.optString("art").isNotEmpty()) meta.setArtworkUri(Uri.parse(s.getString("art")))
+        return MediaItem.Builder().setMediaId(s.getString("uri")).setMediaMetadata(meta.build()).build()
+    }
+
+    /** The given songs in the order the recommendation system ranks them. */
+    private fun ranked(songs: List<JSONObject>): List<JSONObject> {
+        val wanted = songs.map { it.getString("uri") }.toSet()
+        return Library.recommended(this).filter { it.getString("uri") in wanted }
+    }
+
     private fun play(start: Int) {
         val p = player ?: return
-        p.setMediaItems(shown.map { s ->
-            val meta = MediaMetadata.Builder().setTitle(s.getString("title")).setArtist(s.optString("artist"))
-                .setAlbumTitle(s.optString("album"))
-            if (s.optString("art").isNotEmpty()) meta.setArtworkUri(Uri.parse(s.getString("art")))
-            MediaItem.Builder().setMediaId(s.getString("uri")).setMediaMetadata(meta.build()).build()
-        }, start, 0)
+        queue = shown
+        val first = queue[start]
+        val order = if (Library.smart(this))
+            listOf(first) + ranked(queue).filter { it.getString("uri") != first.getString("uri") } else queue
+        p.shuffleModeEnabled = false
+        p.setMediaItems(order.map(::item), if (Library.smart(this)) 0 else start, 0)
         p.repeatMode = Player.REPEAT_MODE_ALL
         p.prepare()
         p.play()
+    }
+
+    /** Smart shuffle: reorders the other songs around the one playing, without interrupting it. */
+    private fun smartShuffle() {
+        val p = player ?: return
+        val on = !Library.smart(this)
+        Library.setSmart(this, on)
+        val id = p.currentMediaItem?.mediaId ?: return
+        val from = queue.ifEmpty { Library.songs(this) }
+        val at = from.indexOfFirst { it.getString("uri") == id }
+        val next = if (on) ranked(from) else from.drop(at + 1) + from.take(maxOf(at, 0))
+        p.shuffleModeEnabled = false
+        val index = p.currentMediaItemIndex
+        p.removeMediaItems(index + 1, p.mediaItemCount)
+        p.removeMediaItems(0, index)
+        p.addMediaItems(next.filter { it.getString("uri") != id }.map(::item))
+        Toast.makeText(this, if (on) "Smart shuffle: ordered by your taste" else "Shuffle off", Toast.LENGTH_SHORT).show()
     }
 
     private fun current() = Library.songs(this).find { it.getString("uri") == player?.currentMediaItem?.mediaId }
@@ -620,6 +711,10 @@ class MainActivity : Activity() {
                 dialog?.dismiss()
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
             }
+        }, 1)
+        box.addView(Button(this).apply {
+            text = "Play next"
+            setOnClickListener { playNext(song); dialog?.dismiss() }
         }, 1)
         dialog = AlertDialog.Builder(this).setTitle(song.getString("title"))
             .setView(ScrollView(this).apply { addView(box) })

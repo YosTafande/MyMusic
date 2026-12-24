@@ -3,6 +3,7 @@ package com.example.mymusic
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import androidx.media3.common.Player
 import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,13 +27,34 @@ object Library {
 
     @Synchronized fun count(c: Context, uri: String, key: String) {
         val s = songs(c).find { it.getString("uri") == uri } ?: return
+        session.add(Triple(System.currentTimeMillis(), s.optString("genre"), if (key == "plays") 1 else -1))
         val k = "${key}_${mood(c)}"
         save(c, s.put(key, s.optInt(key) + 1).put(k, s.optInt(k) + 1).put("last", System.currentTimeMillis()))
     }
 
-    val moods = arrayOf("Anytime", "Car", "Chill", "Workout", "Focus")
-    fun mood(c: Context) = prefs(c).getString("mood", "Anytime")!!
+    val moods = arrayOf("Auto", "Car", "Chill", "Workout", "Focus")
+    fun mood(c: Context) = prefs(c).getString("mood", "Auto")!!.replace("Anytime", "Auto")
+
+    /** What you finished (+1) or skipped (-1) lately. Kept in memory only, so it fades fast. */
+    private val session = mutableListOf<Triple<Long, String, Int>>()
+
+    private fun sessionScore(genre: String): Double {
+        val since = System.currentTimeMillis() - 30 * 60_000
+        session.removeAll { it.first < since }
+        return session.takeLast(10).filter { genre.isNotEmpty() && family(it.second) == family(genre) }
+            .sumOf { it.third } * 1.5
+    }
+
+    private fun moodFits(mood: String, genre: String) = family(genre) in when (mood) {
+        "Workout" -> listOf("hiphop", "electronic", "rock")
+        "Chill" -> listOf("calm", "pop")
+        "Focus" -> listOf("calm", "electronic")
+        else -> emptyList()
+    }
     fun setMood(c: Context, mood: String) = prefs(c).edit().putString("mood", mood).apply()
+
+    fun smart(c: Context) = prefs(c).getBoolean("smart", false)
+    fun setSmart(c: Context, on: Boolean) = prefs(c).edit().putBoolean("smart", on).apply()
 
     fun playlists(c: Context) = JSONObject(prefs(c).getString("playlists", "{}")!!)
     fun savePlaylists(c: Context, p: JSONObject) = prefs(c).edit().putString("playlists", p.toString()).apply()
@@ -238,7 +260,8 @@ object Library {
                 3 * it.optInt("liked") - penalty + Math.random() * 3 +
                 (if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0) -
                 (if (System.currentTimeMillis() - it.optLong("last") < 2 * 3600_000L) 6 else 0) -
-                100 * it.optInt("disliked") + vibe(it.optString("genre")))
+                100 * it.optInt("disliked") + vibe(it.optString("genre")) + sessionScore(it.optString("genre")) +
+                (if (moodFits(mood, it.optString("genre"))) 4 else 0))
         }.sortedByDescending { it.second }.map { it.first }.let(::mixArtists)
     }
 
@@ -267,4 +290,13 @@ object Library {
         }
         return mixed
     }
+}
+
+/** Re-ranks the songs after the current one. The song playing is not touched. */
+fun reorderUpcoming(c: Context, p: Player) {
+    val from = p.currentMediaItemIndex + 1
+    if (from >= p.mediaItemCount) return
+    val order = Library.recommended(c).map { it.getString("uri") }
+    val upcoming = (from until p.mediaItemCount).map { p.getMediaItemAt(it) }.sortedBy { order.indexOf(it.mediaId) }
+    p.replaceMediaItems(from, p.mediaItemCount, upcoming)
 }
