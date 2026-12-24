@@ -97,6 +97,7 @@ object Library {
 
     /** Downloads the cover once and keeps it on the phone. Call off the main thread. */
     fun keepArt(c: Context, song: JSONObject, old: String) {
+        betterGenre(c, song)
         val art = song.optString("art")
         if (art.startsWith("http")) try {
             val f = java.io.File(c.filesDir, "art${song.getString("uri").hashCode()}_${System.currentTimeMillis()}")
@@ -121,6 +122,65 @@ object Library {
         }
         true
     } catch (_: Exception) { false }
+
+    fun lastFmKey(c: Context) = prefs(c).getString("lastfm", "")!!
+    fun setLastFmKey(c: Context, key: String) = prefs(c).edit().putString("lastfm", key).apply()
+
+    /** Replaces a vague genre with a Last.fm tag. Genres you typed yourself are kept. Call off the main thread. */
+    fun betterGenre(c: Context, song: JSONObject): Boolean {
+        if (song.optString("genre").lowercase() !in listOf("", "arabic", "worldwide", "world", "music")) return false
+        val known = listOf("mahraganat", "shaabi", "tarab", "rap", "hip hop", "hip-hop", "trap", "pop", "rock", "metal",
+            "electronic", "dance", "house", "r&b", "soul", "jazz", "classical", "indie", "folk", "acoustic")
+        val name = song.optString("artist").substringBefore(" - ")
+        val artist = Uri.encode(name)
+        val title = Uri.encode(song.optString("title"))
+        fun json(url: String) = JSONObject(URL(url).openConnection().apply {
+            setRequestProperty("User-Agent", "MyMusic/1.0 (personal app)")
+            connectTimeout = 8000; readTimeout = 8000
+        }.getInputStream().use { it.readBytes().decodeToString() })
+        fun names(a: JSONArray) = List(a.length()) { a.getJSONObject(it).getString("name") }
+        fun lastFm(q: String) = names(json("https://ws.audioscrobbler.com/2.0/?method=$q&artist=$artist&autocorrect=1&format=json&api_key=" +
+            Uri.encode(lastFmKey(c))).getJSONObject("toptags").getJSONArray("tag"))
+        val sources = listOf<() -> List<String>>(
+            { if (lastFmKey(c).isEmpty()) emptyList() else lastFm("track.gettoptags&track=$title") },
+            { if (lastFmKey(c).isEmpty()) emptyList() else lastFm("artist.gettoptags") },
+            {
+                val found = json("https://musicbrainz.org/ws/2/artist?fmt=json&limit=1&query=$artist")
+                    .getJSONArray("artists").getJSONObject(0)
+                if (found.optInt("score") < 90) emptyList() else names(found.getJSONArray("tags"))
+            },
+            {
+                val album = json("https://api.deezer.com/search?limit=1&q=$artist%20$title")
+                    .getJSONArray("data").getJSONObject(0).getJSONObject("album").getLong("id")
+                names(json("https://api.deezer.com/album/$album").getJSONObject("genres").getJSONArray("data"))
+            })
+        for (source in sources) try {
+            for (tag in source().map { it.lowercase() }) {
+                if (known.any { Regex("""(^|[ /-])${Regex.escape(it)}($|[ /-])""").containsMatchIn(tag) }) {
+                    song.put("genre", tag.split(" ").joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } })
+                    return true
+                }
+            }
+        } catch (_: Exception) { }
+        return false
+    }
+
+    /** Fills blank genres for ranking only: from the same artist, else from songs you play around it. */
+    private fun guessGenres(c: Context, all: List<JSONObject>) {
+        val byUri = all.associateBy { it.getString("uri") }
+        val log = JSONArray(prefs(c).getString("log", "[]"))
+        val order = (0 until log.length()).map { log.getJSONObject(it).getString("uri") }
+        fun common(list: List<String>) =
+            list.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().entries.maxByOrNull { it.value }?.key
+        for (s in all.filter { it.optString("genre").isEmpty() }) {
+            val artist = s.optString("artist")
+            val sameArtist = all.filter { artist.isNotEmpty() && it.optString("artist") == artist }
+            val near = order.indices.filter { order[it] == s.getString("uri") }
+                .flatMap { listOfNotNull(order.getOrNull(it - 1), order.getOrNull(it + 1)) }.mapNotNull { byUri[it] }
+            (common(sameArtist.map { it.optString("genre") }) ?: common(near.map { it.optString("genre") }))
+                ?.let { s.put("genre", it) }
+        }
+    }
 
     fun removed(c: Context): Set<String> = prefs(c).getStringSet("removed", emptySet())!!
 
@@ -248,6 +308,11 @@ object Library {
             if (!best.isNull("syncedLyrics") && gap(best) <= 4) song.put("synced", best.getString("syncedLyrics"))
             return true
         } catch (_: Exception) { }
+        try {
+            val text = JSONObject(URL("https://api.lyrics.ovh/v1/" + Uri.encode(artist.substringBefore(" - ")) + "/" +
+                Uri.encode(title)).readText()).optString("lyrics")
+            if (text.isNotBlank()) { song.put("lyrics", text.trim()); return true }
+        } catch (_: Exception) { }
         return false
     }
 
@@ -270,6 +335,7 @@ object Library {
     fun recommended(c: Context): List<JSONObject> {
         val all = songs(c)
         val mood = mood(c)
+        guessGenres(c, all)
         fun taste(key: String, value: (JSONObject) -> Double) = all.groupBy { it.optString(key) }
             .mapValues { (k, v) -> if (k.isEmpty()) 0.0 else v.sumOf(value) / v.size }
         val overall = { s: JSONObject -> s.optInt("plays") + 3.0 * s.optInt("liked") }
@@ -288,10 +354,26 @@ object Library {
                 3 * it.optInt("liked") - penalty + Math.random() * 3 +
                 (if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0) -
                 (if (System.currentTimeMillis() - it.optLong("last") < 2 * 3600_000L) 6 else 0) -
-                100 * it.optInt("disliked") + vibe(it.optString("genre")) + sessionScore(it.optString("genre")) +
+                100 * it.optInt("disliked") + vibe(it.optString("genre")) + adore(it) + sessionScore(it.optString("genre")) +
                 (if (moodFits(mood, it.optString("genre"))) 4 else 0))
         }.sortedByDescending { it.second }.map { it.first }.let(::mixArtists)
     }
+
+    private fun skippingALot() = session.takeLast(6).count { it.third < 0 } >= 3
+
+    /** Adored songs: once per sitting (3 hours), now and then, or sooner when you keep skipping. */
+    private fun adore(s: JSONObject): Double = when {
+        s.optInt("adored") == 0 -> 0.0
+        System.currentTimeMillis() - s.optLong("last") < 3 * 3600_000L -> -100.0
+        skippingALot() -> 30.0
+        Math.random() < 0.25 -> 10.0
+        else -> 1.0
+    }
+
+    /** An adored song that hasn't played this sitting, offered when you keep skipping. */
+    fun comfort(c: Context): JSONObject? = if (!skippingALot()) null else songs(c).filter {
+        it.optInt("adored") == 1 && System.currentTimeMillis() - it.optLong("last") >= 3 * 3600_000L
+    }.randomOrNull()
 
     /** Groups related genres, so liking one also lifts its neighbours. */
     private fun family(genre: String): String {

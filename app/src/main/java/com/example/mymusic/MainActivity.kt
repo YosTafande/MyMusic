@@ -18,9 +18,9 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
-private val BG = Color.parseColor("#0B0B0F")
+private var BG = Color.parseColor("#0B0B0F")
 private val CARD = Color.parseColor("#1C1C24")
-private val GREEN = Color.parseColor("#1DB954")
+private var GREEN = Color.parseColor("#1DB954")
 
 class MainActivity : Activity() {
     private var player: MediaController? = null
@@ -76,6 +76,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val look = getSharedPreferences("library", 0)
+        GREEN = look.getInt("accent", GREEN)
+        BG = look.getInt("bg", BG)
         window.statusBarColor = BG
         window.navigationBarColor = BG
         val root = LinearLayout(this).apply {
@@ -88,7 +91,7 @@ class MainActivity : Activity() {
         total = label("", 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, dp(8)) }
         root.addView(total)
         val searchBox = EditText(this).apply {
-            hint = "Search songs or artists"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            hint = "Search songs, artists or lyrics"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
             background = round(CARD); setPadding(dp(16), dp(10), dp(16), dp(10))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -247,8 +250,36 @@ class MainActivity : Activity() {
                 fun button(name: String, onTap: () -> Unit) = row.addView(ImageView(this).apply {
                     setImageDrawable(icon(name, Color.LTGRAY)); setPadding(dp(9), dp(9), dp(9), dp(9))
                     setOnClickListener { onTap(); rows.post { draw() } }
-                }, dp(38), dp(38))
+                }, dp(34), dp(38))
                 if (at > current) {
+                    row.setOnLongClickListener {
+                        it.startDragAndDrop(android.content.ClipData.newPlainText("", ""), View.DragShadowBuilder(it), at, 0)
+                    }
+                    row.setOnDragListener { _, e ->
+                        if (e.action == DragEvent.ACTION_DROP) {
+                            p.moveMediaItem(e.localState as Int, at); rows.post { draw() }
+                        }
+                        true
+                    }
+                    var startY = 0f
+                    val handle = ImageView(this).apply {
+                        setImageDrawable(icon("drag", Color.GRAY)); setPadding(dp(7), dp(9), dp(7), dp(9))
+                    }
+                    handle.setOnTouchListener { _, e ->
+                        when (e.action) {
+                            MotionEvent.ACTION_DOWN -> { startY = e.rawY; scroller.requestDisallowInterceptTouchEvent(true); row.alpha = 0.6f }
+                            MotionEvent.ACTION_MOVE -> row.translationY = e.rawY - startY
+                            MotionEvent.ACTION_UP -> {
+                                val to = (at + Math.round(row.translationY / row.height))
+                                    .coerceIn(p.currentMediaItemIndex + 1, p.mediaItemCount - 1)
+                                p.moveMediaItem(at, to)
+                                rows.post { draw() }
+                            }
+                            MotionEvent.ACTION_CANCEL -> rows.post { draw() }
+                        }
+                        true
+                    }
+                    row.addView(handle, dp(34), dp(38))
                     if (at > current + 1) button("up") { p.moveMediaItem(at, at - 1) }
                     if (at < p.mediaItemCount - 1) button("down") { p.moveMediaItem(at, at + 1) }
                     button("close") { p.removeMediaItem(at) }
@@ -265,7 +296,26 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { p.removeListener(watcher) }
         dialog.setContentView(page)
         draw()
+        dialog.window?.attributes?.windowAnimations = android.R.style.Animation_InputMethod
         dialog.show()
+    }
+
+    private fun webLyrics(song: JSONObject) {
+        val words = "${song.optString("artist")} ${song.getString("title")} lyrics كلمات"
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(words))))
+            Toast.makeText(this, "Copy the lyrics, then use Edit or search lyrics to paste them", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "No browser found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun share(song: JSONObject) {
+        val send = Intent(Intent.ACTION_SEND).setType("audio/*")
+            .putExtra(Intent.EXTRA_STREAM, Uri.parse(song.getString("uri")))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { startActivity(Intent.createChooser(send, "Share song")) }
+        catch (_: Exception) { Toast.makeText(this, "Couldn't share this file", Toast.LENGTH_SHORT).show() }
     }
 
     private fun sort() {
@@ -420,7 +470,7 @@ class MainActivity : Activity() {
         folders = null
         source = songs
         val before = shown.map { it.getString("uri") }
-        shown = songs.filter { "${it.getString("title")} ${it.optString("artist")}".contains(filter, true) }
+        shown = songs.filter { "${it.getString("title")} ${it.optString("artist")} ${it.optString("lyrics")}".contains(filter, true) }
         val after = shown.map { it.getString("uri") }
         total.text = if (shown.size == 1) "1 song" else "${shown.size} songs"
         val kept = before.filter { it in after }
@@ -464,6 +514,8 @@ class MainActivity : Activity() {
                 moveTo(12f, 20f); cubicTo(-4f, 10f, 5f, -1f, 12f, 7f); cubicTo(19f, -1f, 28f, 10f, 12f, 20f); close()
             }
             when (name) {
+                "star" -> shape(12f,2f, 15f,9f, 22f,9.5f, 16.5f,14f, 18.5f,21f, 12f,17f, 5.5f,21f, 7.5f,14f, 2f,9.5f, 9f,9f)
+                "drag" -> { line(4f, 8f, 20f, 8f); line(4f, 12f, 20f, 12f); line(4f, 16f, 20f, 16f) }
                 "up" -> shape(12f, 6f, 20f, 16f, 4f, 16f)
                 "down" -> shape(12f, 18f, 4f, 8f, 20f, 8f)
                 "close" -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
@@ -552,11 +604,16 @@ class MainActivity : Activity() {
         lateinit var lyrics: ImageView
         fun showLiked(song: JSONObject) {
             val on = song.optInt("liked") == 1
-            like.setImageDrawable(icon(if (on) "heart" else "heartline", if (on) GREEN else Color.WHITE))
+            val tint = if (song.optInt("adored") == 1) Color.parseColor("#A855F7") else if (on) Color.RED else Color.WHITE
+            like.setImageDrawable(icon(if (on) "heart" else "heartline", tint))
         }
         like = iconButton("heartline", 48, 11) {
             current()?.let {
-                Library.save(this, it.put("liked", 1 - it.optInt("liked")).put("disliked", 0))
+                if (doubleTap("heart")) {
+                    it.put("liked", 1).put("adored", 1)
+                    Toast.makeText(this, "Adored", Toast.LENGTH_SHORT).show()
+                } else it.put("liked", 1 - it.optInt("liked")).put("adored", 0)
+                Library.save(this, it.put("disliked", 0))
                 showLiked(it)
             }
         }
@@ -592,6 +649,34 @@ class MainActivity : Activity() {
             override fun onStartTrackingTouch(s: SeekBar) {}
             override fun onStopTrackingTouch(s: SeekBar) {}
         })
+        // moving bars from the audio itself; Android asks for the microphone permission for this
+        var scope: android.media.audiofx.Visualizer? = null
+        val samples = ByteArray(android.media.audiofx.Visualizer.getCaptureSizeRange()[0])
+        val wave = object : View(this) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                val v = scope ?: return
+                if (p.isPlaying) v.getWaveForm(samples)
+                paint.color = GREEN
+                val count = 40
+                val step = width / count.toFloat()
+                for (i in 0 until count) {
+                    val loud = if (p.isPlaying) Math.abs((samples[i * samples.size / count].toInt() and 255) - 128) / 128f else 0f
+                    val half = dp(1) + loud * height / 2
+                    canvas.drawRoundRect(i * step + step * 0.2f, height / 2 - half, i * step + step * 0.8f, height / 2 + half, step, step, paint)
+                }
+                postInvalidateDelayed(50)
+            }
+        }
+        fun listen() {
+            try {
+                scope = android.media.audiofx.Visualizer(Sound.session).apply { captureSize = samples.size; enabled = true }
+                wave.invalidate()
+            } catch (_: Exception) { }
+        }
+        if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) listen()
+        else requestPermissions(arrayOf("android.permission.RECORD_AUDIO"), 9)
+        page.addView(wave, -1, dp(36))
         page.addView(bar, -1, -2)
         val elapsed = label("0:00", 12f, Color.LTGRAY)
         val total = label("0:00", 12f, Color.LTGRAY).apply { gravity = Gravity.END }
@@ -609,6 +694,11 @@ class MainActivity : Activity() {
                 Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
                 else -> Player.REPEAT_MODE_OFF
             }
+            Toast.makeText(this, when (p.repeatMode) {
+                Player.REPEAT_MODE_ALL -> "Repeat: whole list"
+                Player.REPEAT_MODE_ONE -> "Repeat: this song"
+                else -> "Repeat off"
+            }, Toast.LENGTH_SHORT).show()
         }
         val play = iconButton("pause", 76, 22) { toggle() }.apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
@@ -638,11 +728,12 @@ class MainActivity : Activity() {
             }.toList()
             times_ = timed.map { it.first }
             val texts = if (timed.isNotEmpty()) timed.map { it.second.ifEmpty { "♪" } }
-                else song.optString("lyrics", "No lyrics found").lines()
+                else song.optString("lyrics").ifEmpty { "No lyrics yet.\nTap here to search the web." }.lines()
             words.removeAllViews()
             lines = texts.mapIndexed { i, text ->
                 label(text, 21f, if (timed.isEmpty()) Color.WHITE else Color.GRAY) {
                     if (i < times_.size) p.seekTo(times_[i])
+                    else if (song.optString("lyrics").isEmpty()) webLyrics(song)
                 }.apply { setPadding(0, dp(10), 0, dp(10)); words.addView(this, -1, -2) }
             }
             lineIndex = -2
@@ -677,6 +768,10 @@ class MainActivity : Activity() {
                     total.text = clock(p.duration)
                 }
                 elapsed.text = clock(p.currentPosition)
+                actions[1].alpha = if (song.optInt("disliked") == 1) 1f else 0.4f
+                val inList = Library.playlists(this@MainActivity).toString().contains(org.json.JSONObject.quote(songId).trim('"'))
+                actions[3].alpha = if (inList) 1f else 0.4f
+                actions[4].alpha = if (PlaybackService.sleeping) 1f else 0.4f
                 play.setImageDrawable(icon(if (p.isPlaying) "pause" else "play", BG))
                 shuffle.alpha = if (Library.smart(this@MainActivity)) 1f else 0.4f
                 repeat.alpha = if (p.repeatMode == Player.REPEAT_MODE_OFF) 0.4f else 1f
@@ -684,7 +779,8 @@ class MainActivity : Activity() {
                 ticker.postDelayed(this, 300)
             }
         }
-        dialog.setOnDismissListener { ticker.removeCallbacks(tick); refresh(); if (folders == null) show(source) }
+        dialog.setOnDismissListener { ticker.removeCallbacks(tick); scope?.release(); scope = null; refresh(); if (folders == null) show(source) }
+        dialog.window?.attributes?.windowAnimations = android.R.style.Animation_InputMethod
         dialog.show()
         tick.run()
     }
@@ -776,75 +872,73 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The ⋮ menu: a sheet that slides up from the bottom. */
     private fun details(song: JSONObject) {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 20, 40, 20) }
-        val art = ImageView(this)
-        box.addView(art, LinearLayout.LayoutParams(-1, 600))
-        box.addView(TextView(this).apply {
-            textSize = 16f
-            text = "${song.optString("artist")}\n${song.optString("album")}\n\n${song.optString("lyrics", "No lyrics found")}"
-        })
-        box.addView(Button(this).apply {
-            text = "Genre: ${song.optString("genre").ifEmpty { "unknown" }} (change)"
-            setOnClickListener {
-                val input = EditText(context).apply { setText(song.optString("genre")) }
-                AlertDialog.Builder(context).setTitle("Genre").setView(input).setPositiveButton("Save") { _, _ ->
-                    val s = Library.songs(context).first { it.getString("uri") == song.getString("uri") }
-                    Library.save(context, s.put("genre", input.text.toString().trim()))
-                    text = "Genre: ${s.getString("genre")} (change)"
-                }.show()
+        val sheet = Dialog(this, android.R.style.Theme_Material_Dialog_NoActionBar)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                setColor(CARD); val r = dp(24).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-        }, 1)
-        box.addView(Button(this).apply {
-            text = "Playlists"
-            setOnClickListener { addToPlaylist(song.getString("uri")) }
-        }, 1)
-        if (song.optString("art").isNotEmpty()) thread {
-            try {
-                val bitmap = URL(song.getString("art")).openStream().use(BitmapFactory::decodeStream)
-                runOnUiThread { art.setImageBitmap(bitmap) }
-            } catch (_: Exception) { }
         }
-        var dialog: AlertDialog? = null
-        box.addView(Button(this).apply {
-            text = "Delete song"
-            setOnClickListener {
-                AlertDialog.Builder(context).setTitle("Delete from My Music?")
-                    .setMessage("The audio file stays on your phone.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Delete") { _, _ -> delete(song.getString("uri")); dialog?.dismiss() }
-                    .show()
-            }
-        }, 2)
-        box.addView(Button(this).apply {
-            text = "Choose cover picture"
-            setOnClickListener {
-                coverFor = song.getString("uri")
-                dialog?.dismiss()
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
-            }
-        }, 1)
-        box.addView(Button(this).apply {
-            text = "Play next"
-            setOnClickListener { playNext(song); dialog?.dismiss() }
-        }, 1)
-        box.addView(Button(this).apply {
-            text = "Edit or search lyrics"
-            setOnClickListener {
-                dialog?.dismiss()
-                Library.songs(context).find { it.getString("uri") == song.getString("uri") }?.let(::editLyrics)
-            }
-        }, 1)
-        dialog = AlertDialog.Builder(this).setTitle(song.getString("title"))
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Close", null)
-            .setNeutralButton(if (song.optInt("liked") == 1) "Unlike" else "Like") { _, _ ->
-                // reload so play counts aren't overwritten
-                val s = Library.songs(this).first { it.getString("uri") == song.getString("uri") }
-                Library.save(this, s.put("liked", 1 - s.optInt("liked")))
-            }
-            .setNegativeButton("Fix match") { _, _ -> fix(song) }
-            .show()
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(12)) }
+        val art = ImageView(this)
+        cover(art, song.optString("art"))
+        head.addView(art, dp(60), dp(60))
+        head.addView(label("${song.getString("title")}\n${song.optString("artist")} · ${song.optString("genre")}", 15f),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(head)
+        val uri = song.getString("uri")
+        fun fresh() = Library.songs(this).find { it.getString("uri") == uri } ?: song
+        fun row(picture: String, text: String, color: Int = Color.WHITE, onTap: () -> Unit) =
+            box.addView(label(text, 16f, color) { sheet.dismiss(); onTap() }.apply {
+                val d = icon(picture, color).apply { setBounds(0, 0, dp(20), dp(20)) }
+                setCompoundDrawables(d, null, null, null); compoundDrawablePadding = dp(18)
+                setPadding(dp(4), dp(13), dp(4), dp(13))
+            }, -1, -2)
+        fun flag(key: String) {
+            val s = fresh()
+            Library.save(this, s.put(key, 1 - s.optInt(key)).put("disliked", 0))
+        }
+        row("next", "Play next") { playNext(song) }
+        row("playlist", "Add to queue") { addToQueue(song) }
+        row("heart", if (song.optInt("liked") == 1) "Unlike" else "Like") { flag("liked") }
+        row("star", if (song.optInt("adored") == 1) "Stop adoring" else "Adore") { flag("adored") }
+        row("library", "Add to playlist") { addToPlaylist(uri) }
+        row("lyrics", "Show lyrics") {
+            AlertDialog.Builder(this).setTitle(song.getString("title"))
+                .setMessage(fresh().optString("lyrics", "No lyrics found")).setPositiveButton("Close", null).show()
+        }
+        row("lyrics", "Edit or search lyrics") { editLyrics(fresh()) }
+        row("note", "Change genre") {
+            val input = EditText(this).apply { setText(song.optString("genre")) }
+            AlertDialog.Builder(this).setTitle("Genre").setView(input).setPositiveButton("Save") { _, _ ->
+                Library.save(this, fresh().put("genre", input.text.toString().trim()))
+            }.show()
+        }
+        row("home", "Choose cover picture") {
+            coverFor = uri
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
+        }
+        row("search", "Fix match") { fix(fresh()) }
+        row("close", "Delete from My Music", Color.parseColor("#FF6B6B")) {
+            AlertDialog.Builder(this).setTitle("Delete from My Music?").setMessage("The audio file stays on your phone.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> delete(uri) }.show()
+        }
+        sheet.setContentView(ScrollView(this).apply { addView(box) })
+        sheet.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM); setLayout(-1, -2)
+        }
+        sheet.show()
+    }
+
+    private fun addToQueue(song: JSONObject) {
+        val p = player ?: return
+        p.addMediaItem(item(song))
+        p.prepare()
+        Toast.makeText(this, "Added to queue", Toast.LENGTH_SHORT).show()
     }
 
     private fun fix(song: JSONObject) {

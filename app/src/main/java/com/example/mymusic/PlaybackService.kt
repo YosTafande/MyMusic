@@ -15,9 +15,11 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private val timer = android.os.Handler(android.os.Looper.getMainLooper())
         private var running: ExoPlayer? = null
-        private val stop = Runnable { running?.pause() }
+        var sleeping = false
+        private val stop = Runnable { running?.pause(); sleeping = false }
         fun sleep(minutes: Int) {
             timer.removeCallbacks(stop)
+            sleeping = minutes != 0
             // -1 means stop when the current song ends
             running?.pauseAtEndOfMediaItems = minutes == -1
             if (minutes > 0) timer.postDelayed(stop, minutes * 60000L)
@@ -59,7 +61,7 @@ class PlaybackService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = remember()
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // the timer is used up once it has stopped the music
-                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) player.pauseAtEndOfMediaItems = false
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) player.pauseAtEndOfMediaItems = false.also { sleeping = false }
             }
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 val id = old.mediaItem?.mediaId ?: return
@@ -69,6 +71,16 @@ class PlaybackService : MediaSessionService() {
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) Library.count(this@PlaybackService, id, "plays")
                 else if (reason == Player.DISCONTINUITY_REASON_SEEK)
                     Library.count(this@PlaybackService, id, if (old.positionMs < 30000) "skips" else "plays")
+                if (skipsInRow >= 3) Library.comfort(this@PlaybackService)?.let { song ->
+                    val id = song.getString("uri")
+                    android.os.Handler(player.applicationLooper).post {
+                        for (i in player.mediaItemCount - 1 downTo 0)
+                            if (i != player.currentMediaItemIndex && player.getMediaItemAt(i).mediaId == id) player.removeMediaItem(i)
+                        player.addMediaItem(player.currentMediaItemIndex + 1, MediaItem.Builder().setMediaId(id).setUri(id)
+                            .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(song.getString("title"))
+                                .setArtist(song.optString("artist")).build()).build())
+                    }
+                }
                 // two skips in a row: the current order isn't working
                 if (skipsInRow >= 2 && Library.smart(this@PlaybackService)) {
                     skipsInRow = 0

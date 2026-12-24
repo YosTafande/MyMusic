@@ -31,7 +31,10 @@ object Sound {
     private var eq: Equalizer? = null
     private var bass: BassBoost? = null
 
+    var session = 0
+
     fun attach(c: Context, session: Int) {
+        this.session = session
         try {
             eq = Equalizer(0, session)
             bass = BassBoost(0, session)
@@ -74,7 +77,7 @@ object Sound {
 fun Activity.toolsMenu() {
     val fade = store(this).getBoolean("fade", false)
     val items = arrayOf("Add a whole folder", "Back up", "Restore", "Equalizer and bass",
-        if (fade) "Fade between songs: on" else "Fade between songs: off", "This week's stats")
+        if (fade) "Fade between songs: on" else "Fade between songs: off", "This week's stats", "Better genres", "App colors")
     AlertDialog.Builder(this).setItems(items) { _, i ->
         when (i) {
             0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
@@ -83,8 +86,42 @@ fun Activity.toolsMenu() {
             2 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 6)
             3 -> Sound.dialog(this)
             4 -> store(this).edit().putBoolean("fade", !fade).apply()
-            else -> stats()
+            5 -> stats()
+            6 -> genresFromLastFm()
+            else -> colors()
         }
+    }.show()
+}
+
+private fun Activity.genresFromLastFm() {
+    val input = android.widget.EditText(this).apply { setText(Library.lastFmKey(this@genresFromLastFm)); hint = "Paste your API key" }
+    AlertDialog.Builder(this).setTitle("Last.fm key (optional)").setView(input)
+        .setPositiveButton("Update genres") { _, _ ->
+            Library.setLastFmKey(this, input.text.toString().trim())
+            Toast.makeText(this, "Updating genres. Keep the app open.", Toast.LENGTH_LONG).show()
+            thread {
+                var changed = 0
+                for (song in Library.songs(this)) {
+                    if (Library.betterGenre(this, song)) {
+                        // reload so play counts changed meanwhile are kept
+                        Library.songs(this).find { it.getString("uri") == song.getString("uri") }
+                            ?.let { Library.save(this, it.put("genre", song.getString("genre"))); changed++ }
+                    }
+                    Thread.sleep(500)
+                }
+                runOnUiThread { Toast.makeText(this, "Updated $changed genres", Toast.LENGTH_LONG).show() }
+            }
+        }
+        .setNegativeButton("Cancel", null).show()
+}
+
+private fun Activity.colors() {
+    val names = arrayOf("Green accent", "Blue accent", "Purple accent", "Pink accent", "Orange accent",
+        "Dark background", "Pure black background", "Navy background", "Plum background")
+    val values = arrayOf("#1DB954", "#3D8BFF", "#A970FF", "#FF5C9A", "#FF8A3D", "#0B0B0F", "#000000", "#0B1426", "#1A0D1C")
+    AlertDialog.Builder(this).setTitle("App colors").setItems(names) { _, i ->
+        store(this).edit().putInt(if (i < 5) "accent" else "bg", android.graphics.Color.parseColor(values[i])).apply()
+        recreate()
     }.show()
 }
 
@@ -223,6 +260,13 @@ class MusicWidget : AppWidgetProvider() {
         fun draw(c: Context, title: String, playing: Boolean) {
             val views = RemoteViews(c.packageName, R.layout.widget)
             views.setTextViewText(R.id.w_title, title)
+            val last = Library.lastSong(c).first
+            val art = Library.songs(c).find { it.getString("uri") == last }?.optString("art") ?: ""
+            var color = store(c).getInt("accent", 0xFF1DB954.toInt())
+            if (art.startsWith("file:")) android.graphics.BitmapFactory.decodeFile(Uri.parse(art).path)?.let {
+                color = android.graphics.Bitmap.createScaledBitmap(it, 1, 1, true).getPixel(0, 0)
+            }
+            views.setInt(R.id.w_root, "setBackgroundColor", (color and 0xFFFFFF) or 0x99000000.toInt())
             views.setImageViewResource(R.id.w_play,
                 if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
             for ((id, action) in listOf(R.id.w_prev to "mymusic.prev", R.id.w_play to "mymusic.play", R.id.w_next to "mymusic.next"))
@@ -269,4 +313,68 @@ fun Activity.syncFolders(changed: () -> Unit) {
         }
         syncing = false
     }
+}
+
+/** Writes lyrics by sending the song's audio to Groq's Whisper service with the user's own key. */
+fun Activity.transcribe(song: JSONObject) {
+    val box = android.widget.EditText(this).apply {
+        setText(store(context).getString("groqKey", "")); hint = "Groq API key"; setSingleLine()
+        inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+    }
+    AlertDialog.Builder(this).setTitle("Write lyrics from audio")
+        .setMessage("This uploads the song to Groq. Results can have mistakes and replace the current lyrics.")
+        .setView(box).setNegativeButton("Cancel", null)
+        .setPositiveButton("Start") { _, _ ->
+            val key = box.text.toString().trim()
+            store(this).edit().putString("groqKey", key).apply()
+            Toast.makeText(this, "Listening… keep the app open", Toast.LENGTH_LONG).show()
+            thread {
+                val message = try { upload(song, key) } catch (_: Exception) { "Couldn't do that. Check your internet." }
+                runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
+            }
+        }.show()
+}
+
+private fun Activity.upload(song: JSONObject, key: String): String {
+    val uri = Uri.parse(song.getString("uri"))
+    val size = contentResolver.openAssetFileDescriptor(uri, "r")!!.use { it.length }
+    if (size > 25_000_000) return "This file is over the 25 MB limit"
+    val boundary = "mymusic${System.currentTimeMillis()}"
+    val type = if (fileName(uri).lowercase().endsWith(".mp3")) "mp3" else "m4a"
+    val link = java.net.URL("https://api.groq.com/openai/v1/audio/transcriptions").openConnection() as java.net.HttpURLConnection
+    link.doOutput = true
+    link.setRequestProperty("Authorization", "Bearer $key")
+    link.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+    link.outputStream.use { out ->
+        fun text(s: String) = out.write(s.toByteArray())
+        for ((name, value) in listOf("model" to "whisper-large-v3", "response_format" to "verbose_json"))
+            text("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n")
+        text("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.$type\"\r\n" +
+            "Content-Type: application/octet-stream\r\n\r\n")
+        contentResolver.openInputStream(uri)!!.use { it.copyTo(out) }
+        text("\r\n--$boundary--\r\n")
+    }
+    if (link.responseCode == 401) return "Groq didn't accept that key"
+    if (link.responseCode != 200) return "Groq returned error ${link.responseCode}"
+    val parts = JSONObject(link.inputStream.use { it.readBytes().decodeToString() }).getJSONArray("segments")
+    if (parts.length() == 0) return "No words were heard"
+    val plain = StringBuilder()
+    val timed = StringBuilder()
+    for (i in 0 until parts.length()) {
+        val part = parts.getJSONObject(i)
+        val words = part.getString("text").trim()
+        val start = part.getDouble("start")
+        plain.appendLine(words)
+        // Locale.US keeps the digits readable on phones set to Arabic
+        timed.appendLine(String.format(java.util.Locale.US, "[%02d:%05.2f] %s", (start / 60).toInt(), start % 60, words))
+    }
+    val fresh = Library.songs(this).find { it.getString("uri") == song.getString("uri") } ?: return "Song was deleted"
+    Library.save(this, fresh.put("lyrics", plain.toString()).put("synced", timed.toString()))
+    return "Lyrics saved. Reopen the player to see them."
+}
+
+fun Activity.share(song: JSONObject) {
+    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/*")
+        .putExtra(Intent.EXTRA_STREAM, Uri.parse(song.getString("uri")))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share song"))
 }
