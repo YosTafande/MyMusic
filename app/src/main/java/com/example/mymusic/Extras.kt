@@ -25,6 +25,81 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
 
+
+private fun Activity.colors() {
+    val prefs = getSharedPreferences("library", 0)
+
+    val accents = arrayOf(
+        "Spotify Green" to "#1DB954",
+        "Emerald" to "#00C853",
+        "Mint" to "#00E5A8",
+        "Lime" to "#AEEA00",
+        "Teal" to "#009688",
+        "Cyan" to "#00BCD4",
+        "Sky Blue" to "#29B6F6",
+        "Blue" to "#2196F3",
+        "Royal Blue" to "#4169E1",
+        "Indigo" to "#3F51B5",
+        "Purple" to "#9C27B0",
+        "Deep Purple" to "#673AB7",
+        "Violet" to "#8E44AD",
+        "Lavender" to "#B39DDB",
+        "Pink" to "#E91E63",
+        "Hot Pink" to "#FF1493",
+        "Rose" to "#FF4081",
+        "Red" to "#F44336",
+        "Crimson" to "#DC143C",
+        "Coral" to "#FF7F50",
+        "Orange" to "#FF9800",
+        "Amber" to "#FFC107",
+        "Gold" to "#FFD700",
+        "Yellow" to "#FFEB3B",
+        "White" to "#FFFFFF",
+        "Silver" to "#BDBDBD"
+    )
+
+    val backgrounds = arrayOf(
+        "Default Dark" to "#0B0B0F",
+        "Pure Black" to "#000000",
+        "Soft Black" to "#101010",
+        "Dark Grey" to "#202020",
+        "Charcoal" to "#292929",
+        "Slate" to "#263238",
+        "Dark Blue" to "#101828",
+        "Midnight Blue" to "#0A192F",
+        "Navy" to "#0D1B2A",
+        "Ocean" to "#102A43",
+        "Dark Cyan" to "#003B46",
+        "Dark Teal" to "#004D40",
+        "Forest Green" to "#0B2E13",
+        "Dark Emerald" to "#064E3B",
+        "Dark Purple" to "#171020",
+        "Midnight Purple" to "#1B1035",
+        "Plum" to "#301934",
+        "Dark Pink" to "#3D1028",
+        "Burgundy" to "#3B0D1C",
+        "Dark Red" to "#2B0A0A",
+        "Coffee" to "#2B2118",
+        "Dark Brown" to "#30231B",
+        "Warm Grey" to "#292524",
+        "Graphite" to "#18181B"
+    )
+
+    sheet("Choose accent color", accents.map { it.first }.toTypedArray()) { i ->
+        prefs.edit()
+            .putInt("accent", android.graphics.Color.parseColor(accents[i].second))
+            .apply()
+
+        sheet("Choose background color", backgrounds.map { it.first }.toTypedArray()) { j ->
+            prefs.edit()
+                .putInt("bg", android.graphics.Color.parseColor(backgrounds[j].second))
+                .apply()
+
+            recreate()
+        }
+    }
+}
+
 private fun store(c: Context) = c.getSharedPreferences("library", 0)
 
 object Sound {
