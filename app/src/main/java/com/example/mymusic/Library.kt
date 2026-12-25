@@ -124,10 +124,8 @@ object Library {
         true
     } catch (_: Exception) { false }
 
-    fun lastFmKey(c: Context) = prefs(c).getString("lastfm", "")!!
-    fun setLastFmKey(c: Context, key: String) = prefs(c).edit().putString("lastfm", key).apply()
 
-    /** Replaces a vague genre with a Last.fm tag. Genres you typed yourself are kept. Call off the main thread. */
+    /** Replaces a vague genre with a tag from MusicBrainz or Deezer. Genres you typed yourself are kept. Call off the main thread. */
     fun betterGenre(c: Context, song: JSONObject): Boolean {
         if (song.optString("genre").lowercase() !in listOf("", "arabic", "worldwide", "world", "music")) return false
         val known = listOf("mahraganat", "shaabi", "tarab", "rap", "hip hop", "hip-hop", "trap", "pop", "rock", "metal",
@@ -140,11 +138,7 @@ object Library {
             connectTimeout = 8000; readTimeout = 8000
         }.getInputStream().use { it.readBytes().decodeToString() })
         fun names(a: JSONArray) = List(a.length()) { a.getJSONObject(it).getString("name") }
-        fun lastFm(q: String) = names(json("https://ws.audioscrobbler.com/2.0/?method=$q&artist=$artist&autocorrect=1&format=json&api_key=" +
-            Uri.encode(lastFmKey(c))).getJSONObject("toptags").getJSONArray("tag"))
         val sources = listOf<() -> List<String>>(
-            { if (lastFmKey(c).isEmpty()) emptyList() else lastFm("track.gettoptags&track=$title") },
-            { if (lastFmKey(c).isEmpty()) emptyList() else lastFm("artist.gettoptags") },
             {
                 val found = json("https://musicbrainz.org/ws/2/artist?fmt=json&limit=1&query=$artist")
                     .getJSONArray("artists").getJSONObject(0)
@@ -266,8 +260,26 @@ object Library {
     }
 
     /** Looks up details on iTunes and lyrics on LRCLIB. Call off the main thread. */
+    /** How a word sounds, without vowels, so Arabic and English spellings can meet. */
+    fun sound(word: String): String {
+        val arabic = mapOf('ب' to "b", 'ت' to "t", 'ث' to "t", 'ج' to "g", 'ح' to "h", 'خ' to "kh", 'د' to "d", 'ذ' to "z",
+            'ر' to "r", 'ز' to "z", 'س' to "s", 'ش' to "sh", 'ص' to "s", 'ض' to "d", 'ط' to "t", 'ظ' to "z", 'غ' to "gh",
+            'ف' to "f", 'ق' to "k", 'ك' to "k", 'ل' to "l", 'م' to "m", 'ن' to "n", 'ه' to "h")
+        val latin = word.lowercase().map { arabic[it] ?: it.toString() }.joinToString("")
+            .replace("ph", "f").replace("th", "t").replace("dh", "d").replace("7", "h").replace("5", "kh")
+            .replace('j', 'g').replace('q', 'k').replace('c', 'k')
+        return latin.filter { it in "bdfghklmnprstvxz" }.replace(Regex("(.)\\1+"), "$1")
+    }
+
+    /** True when every typed word sounds like part of the text, whichever alphabet each uses. */
+    fun soundsLike(text: String, typed: String): Boolean {
+        val have = text.split(" ").map(::sound)
+        val want = typed.trim().split(" ").map(::sound)
+        return want.all { w -> w.length >= 2 && have.any { it.startsWith(w) } }
+    }
+
     private fun words(s: String) = s.lowercase().split(Regex("""[^\p{L}\p{M}\p{N}]+"""))
-        .filter { it.length > 1 && it !in listOf("official", "video", "audio", "lyrics", "feat", "ft", "music") }.toSet()
+        .filter { it.length > 1 && it !in listOf("official", "video", "audio", "lyrics", "feat", "ft", "music") }.map { sound(it).ifEmpty { it } }.toSet()
 
     private fun overlap(name: String, query: Set<String>) =
         words(name).let { w -> if (w.isEmpty()) 0.0 else w.count { it in query }.toDouble() / w.size }
@@ -283,14 +295,19 @@ object Library {
 
     /** Possible matches, best first. */
     fun candidates(song: JSONObject): List<JSONObject> {
-        fun search(term: String): List<JSONObject> {
-            val r = JSONObject(URL("https://itunes.apple.com/search?entity=song&limit=10&term=" +
+        fun store(term: String, country: String): List<JSONObject> {
+            val r = JSONObject(URL("https://itunes.apple.com/search?entity=song&limit=10&country=$country&term=" +
                 Uri.encode(term)).readText()).getJSONArray("results")
             return List(r.length()) { r.getJSONObject(it) }
         }
+        fun search(term: String) = store(term, "US")
+        // the Egyptian store understands more Arabic spellings
+        fun egypt(term: String) = store(term, "EG")
         /** Deezer results, reshaped to look like iTunes ones. */
         fun deezer(term: String): List<JSONObject> {
-            val r = JSONObject(URL("https://api.deezer.com/search?limit=10&q=" + Uri.encode(term)).readText()).getJSONArray("data")
+            val link = URL("https://api.deezer.com/search?limit=10&q=" + Uri.encode(term)).openConnection()
+            link.setRequestProperty("Accept-Language", "en-US,en")
+            val r = JSONObject(link.getInputStream().use { it.readBytes().decodeToString() }).getJSONArray("data")
             return List(r.length()) {
                 val t = r.getJSONObject(it)
                 val album = t.getJSONObject("album")
@@ -302,10 +319,19 @@ object Library {
         val query = song.getString("query")
         val loose = query.replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim()
         // each source may fail or find nothing without affecting the other
-        val found = listOf(::search, ::deezer).flatMap { source ->
+        val found = listOf(::search, ::egypt, ::deezer).flatMap { source ->
             try { source(query).ifEmpty { source(loose) } } catch (_: Exception) { emptyList() }
         }
-        return found.sortedByDescending { score(it, song) }
+        // prefer English-letter names: borrow them from an iTunes result of the same length
+        val arabic = Regex("""[\u0600-\u06FF]""")
+        fun isArabic(t: JSONObject) = arabic.containsMatchIn(t.optString("trackName") + t.optString("artistName"))
+        val latin = found.filter { !it.has("source") && !isArabic(it) }
+        for (t in found.filter { it.has("source") && isArabic(it) }) {
+            val twin = latin.find { Math.abs(it.optLong("trackTimeMillis") - t.optLong("trackTimeMillis")) <= 1000 } ?: continue
+            t.put("trackName", twin.getString("trackName")).put("artistName", twin.getString("artistName"))
+        }
+        return found.distinctBy { "${it.optString("trackName")}|${it.optString("artistName")}".lowercase() }
+            .sortedByDescending { score(it, song) }
     }
 
     /** Only accepts a result that resembles the file; otherwise the file's own name is kept. */
@@ -319,6 +345,7 @@ object Library {
     fun lyrics(song: JSONObject): Boolean {
         song.remove("lyrics")
         song.remove("synced")
+        song.remove("tapped")
         val title = song.optString("title").replace(Regex("""\(.*?\)|\[.*?]"""), "").trim()
         val artist = song.optString("artist")
         val seconds = song.optInt("seconds")
@@ -348,11 +375,20 @@ object Library {
     fun saveLast(c: Context, uri: String, ms: Long) = prefs(c).edit().putString("last", uri).putLong("lastMs", ms).apply()
     fun lastSong(c: Context) = prefs(c).getString("last", "")!! to prefs(c).getLong("lastMs", 0)
 
+    private fun englishArtist(name: String): String {
+        if (name.none { it in '\u0600'..'\u06FF' } || name.any { it in 'a'..'z' || it in 'A'..'Z' }) return name
+        return try {
+            JSONObject(URL("https://itunes.apple.com/search?entity=song&attribute=artistTerm&limit=1&term=" +
+                Uri.encode(name)).readText()).getJSONArray("results").getJSONObject(0).getString("artistName")
+        } catch (_: Exception) { name }
+    }
+
     fun apply(song: JSONObject, t: JSONObject) {
         try {
-            song.put("title", t.getString("trackName")).put("artist", t.getString("artistName"))
+            song.put("title", t.getString("trackName")).put("artist", englishArtist(t.getString("artistName")))
                 .put("album", t.optString("collectionName")).put("genre", t.optString("primaryGenreName"))
                 .put("art", t.optString("artworkUrl100").replace("100x100", "600x600"))
+            song.put("alt", t.getString("artistName"))
             lyrics(song)
         } catch (_: Exception) { }
     }

@@ -92,16 +92,19 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
         set(value) { field = value; invalidate() }
 
     private var problem = ""
+    private var loaded = "-"
 
     fun load(uri: String) {
         wanted = uri
         problem = ""
+        loaded = "-"
         data = FloatArray(BARS)
         invalidate()
         fun show(found: FloatArray) { post { if (wanted == uri) { data = found; invalidate() } } }
         thread {
             try {
                 show(levels(context.applicationContext, uri) { show(it) })
+                post { if (wanted == uri) loaded = uri }
             } catch (e: Exception) {
                 post { if (wanted == uri) { problem = "Waveform failed: ${e.javaClass.simpleName} ${e.message}"; invalidate() } }
             }
@@ -112,6 +115,17 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
     fun prepare(uri: String) {
         val app = context.applicationContext
         thread(priority = Thread.MIN_PRIORITY) { try { levels(app, uri) { } } catch (_: Exception) { } }
+    }
+
+    val ready get() = loaded == wanted
+
+    /** How far to shift the lyric times so lines start where the sound rises after a pause. */
+    fun lyricShift(times: List<Long>, duration: Long): Long {
+        fun at(ms: Long) = data[(ms * BARS / duration).toInt().coerceIn(0, BARS - 1)]
+        fun score(shift: Long) = times.sumOf { (at(it + shift + 300) - at(it + shift - 500)).toDouble() }
+        val best = (-4000L..4000L step 250L).maxByOrNull { score(it) } ?: 0L
+        // leave the times alone unless the evidence is clearly better
+        return if (score(best) - score(0) > times.size * 0.05) best else 0L
     }
 
     /** Loudness (0 to 1) at the playing point. */

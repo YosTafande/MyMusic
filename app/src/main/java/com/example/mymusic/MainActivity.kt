@@ -499,7 +499,10 @@ class MainActivity : Activity() {
         folders = null
         source = songs
         val before = shown.map { it.getString("uri") }
-        shown = songs.filter { "${it.getString("title")} ${it.optString("artist")} ${it.optString("lyrics")}".contains(filter, true) }
+        shown = songs.filter {
+            val text = "${it.getString("title")} ${it.optString("artist")} ${it.optString("lyrics")} ${it.optString("alt")} ${it.optString("query")} ${it.optString("album")}"
+            text.contains(filter, true) || Library.soundsLike("${it.getString("title")} ${it.optString("artist")} ${it.optString("alt")}", filter)
+        }
         val after = shown.map { it.getString("uri") }
         total.text = if (shown.size == 1) "1 song" else "${shown.size} songs"
         val kept = before.filter { it in after }
@@ -711,6 +714,8 @@ class MainActivity : Activity() {
         var tinted = ""
         var lineIndex = -2
         var times_ = listOf<Long>()
+        var shift = 0L
+        var fitted = false
         var lines = listOf<TextView>()
         fun load(song: JSONObject) {
             title.text = song.getString("title"); artist.text = song.optString("artist")
@@ -723,12 +728,13 @@ class MainActivity : Activity() {
                 (m.toLong() * 60000 + (s.toDouble() * 1000).toLong()) to text.trim()
             }.toList()
             times_ = timed.map { it.first }
+            shift = 0L; fitted = false
             val texts = if (timed.isNotEmpty()) timed.map { it.second.ifEmpty { "♪" } }
                 else song.optString("lyrics").ifEmpty { "No lyrics yet.\nTap here to search the web." }.lines()
             words.removeAllViews()
             lines = texts.mapIndexed { i, text ->
                 label(text, 21f, if (timed.isEmpty()) Color.WHITE else Color.GRAY) {
-                    if (i < times_.size) p.seekTo(times_[i])
+                    if (i < times_.size) p.seekTo(maxOf(0L, times_[i] + shift))
                     else if (song.optString("lyrics").isEmpty()) webLyrics(song)
                 }.apply { setPadding(0, dp(10), 0, dp(10)); words.addView(this, -1, -2) }
             }
@@ -750,7 +756,12 @@ class MainActivity : Activity() {
                         intArrayOf(Color.rgb(Color.red(c) / 2, Color.green(c) / 2, Color.blue(c) / 2), BG))
                     tinted = url
                 }
-                val now = times_.indexOfLast { it <= p.currentPosition }
+                if (!fitted && bar.ready && times_.isNotEmpty() && p.duration > 0) {
+                    fitted = true
+                    if (!song.optBoolean("tapped") && getSharedPreferences("library", 0).getBoolean("align", true))
+                        shift = bar.lyricShift(times_, p.duration)
+                }
+                val now = times_.indexOfLast { it + shift <= p.currentPosition }
                 if (now != lineIndex) {
                     lines.getOrNull(lineIndex)?.setTextColor(Color.GRAY)
                     lines.getOrNull(now)?.let {
@@ -921,6 +932,7 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
         }
         row("search", "Fix match") { fix(fresh()) }
+        row("play", "Find on YouTube Music") { openYouTubeMusic("${song.optString("artist")} ${song.getString("title")}") }
         row("close", "Delete from My Music", Color.parseColor("#FF6B6B")) {
             AlertDialog.Builder(this).setTitle("Delete from My Music?").setMessage("The audio file stays on your phone.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> delete(uri) }.show()
@@ -990,6 +1002,34 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Plays the song and records when you tap each line: exact timing, even over music. */
+    private fun tapSync(song: JSONObject) {
+        val p = player ?: return
+        val lines = song.optString("lyrics").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty() || p.currentMediaItem?.mediaId != song.getString("uri")) {
+            Toast.makeText(this, "Play this song and add its lyrics first", Toast.LENGTH_LONG).show()
+            return
+        }
+        var next = 0
+        val timed = StringBuilder()
+        val text = label(lines[0], 22f).apply { gravity = Gravity.CENTER; setPadding(dp(24), dp(32), dp(24), dp(32)) }
+        val dialog = AlertDialog.Builder(this).setTitle("Tap when this line starts").setView(text)
+            .setPositiveButton("Tap", null).setNegativeButton("Cancel", null).show()
+        p.seekTo(0)
+        p.play()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val ms = p.currentPosition
+            timed.append("[%d:%d.%02d]".format(java.util.Locale.US, ms / 60000, ms / 1000 % 60, ms / 10 % 100).replaceFirst(Regex(":(\\d)\\."), ":0$1."))
+            timed.append(lines[next]).append('\n')
+            next++
+            if (next < lines.size) text.text = lines[next] else {
+                Library.save(this, song.put("synced", timed.toString()).put("tapped", true))
+                dialog.dismiss()
+                Toast.makeText(this, "Timing saved. Reopen the player to see it.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun editLyrics(song: JSONObject) {
         val input = EditText(this).apply { setText(song.optString("lyrics")); hint = "Paste lyrics here"; maxLines = 12 }
         AlertDialog.Builder(this).setTitle("Lyrics").setView(input)
@@ -999,7 +1039,7 @@ class MainActivity : Activity() {
                 Library.save(this, song)
             }
             .setNeutralButton("Search again") { _, _ -> findLyrics(song) }
-            .setNegativeButton("Cancel", null).show()
+            .setNegativeButton("Tap to sync") { _, _ -> tapSync(song) }.show()
     }
 
     private fun sleepTimer() {
