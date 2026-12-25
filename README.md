@@ -1,0 +1,44 @@
+# My Music
+
+An Android music player for the audio files already on your phone. It finds song details, covers and lyrics, plays in the background, and learns what you like.
+
+## Built with AI
+**AI (Claude, by Anthropic) was heavily used to develop this app.** It wrote the code guided by the project owner’s ideas, testing and feedback. So treat it as a hobby project and expect bugs tho I myself found None Till Now.
+
+## Features
+
+### Library
+- Add single MP4/M4A files or whole folders. Added folders are checked for new songs when you open the app.
+- Search by title, artist, album or lyrics, with sound-based matching between Arabic and English names.
+- Sort, genre filter, playlists, liked songs and song counts.
+- Deleting a song removes it from the app only. The audio file stays on your phone.
+
+### Playback
+- Background playback with notification, lock screen and Bluetooth controls.
+- Swipe a song right to play it next. Edit the queue by dragging or using the arrows.
+- Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
+- Waveform timeline, wave animation, resume where you left off, and a home screen widget.
+
+### Likes and recommendations
+- **Heart** likes a song (red). **Double tap** adores it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.
+- **Thumbs down** pushes a song to the bottom in every mood.
+- Ranking uses plays, likes, skips, artist, genre and recent listening. Skips count against a song only in that mood, after repeats.
+- Moods: Auto, Car, Chill, Workout, Focus. Auto reacts to what you skip and finish; it can’t know how you feel.
+
+### Lyrics
+- Searched on LRCLIB, then lyrics.ovh. You can paste or edit them.
+- Timed lyrics follow the song. **Tap to sync** lets you time each line yourself.
+- **Fit lyrics to pauses** (in Tools) nudges timing automatically and can be switched off.
+
+### Other tools
+Backup and restore, weekly stats, app colors, and custom cover pictures.
+
+## Online sources
+| Data | Sources |
+|---|---|
+| Song details | iTunes, Deezer |
+| Covers | Your file, iTunes, Deezer, your own picture |
+| Genre | iTunes, MusicBrainz, Deezer, then a guess from your listening |
+| Lyrics | LRCLIB, lyrics.ovh |
+
+No API keys are needed. Searches send song and artist names to these services. Results can be wrong; use **Fix match**, **Just rename** or **Change genre**.
