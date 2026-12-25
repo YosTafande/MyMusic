@@ -76,9 +76,11 @@ object Sound {
 
 fun Activity.toolsMenu() {
     val fade = store(this).getBoolean("fade", false)
+    val align = store(this).getBoolean("align", true)
     val items = arrayOf("📁   Add a whole folder", "💾   Back up", "♻   Restore", "🎚   Equalizer and bass",
         if (fade) "🌊   Fade between songs: on" else "🌊   Fade between songs: off", "📊   This week's stats",
-        "🏷   Better genres", "🎨   App colors")
+        "🏷   Better genres",
+        if (align) "🎯   Fit lyrics to pauses: on" else "🎯   Fit lyrics to pauses: off", "🎨   App colors", "▶   Open YouTube Music")
     sheet("Tools", items) { i ->
         when (i) {
             0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
@@ -88,41 +90,27 @@ fun Activity.toolsMenu() {
             3 -> Sound.dialog(this)
             4 -> store(this).edit().putBoolean("fade", !fade).apply()
             5 -> stats()
-            6 -> genresFromLastFm()
-            else -> colors()
+            6 -> updateGenres()
+            7 -> store(this).edit().putBoolean("align", !align).apply()
+            8 -> colors()
+            else -> openYouTubeMusic("")
         }
     }
 }
 
-private fun Activity.genresFromLastFm() {
-    val input = android.widget.EditText(this).apply { setText(Library.lastFmKey(this@genresFromLastFm)); hint = "Paste your API key" }
-    AlertDialog.Builder(this).setTitle("Last.fm key (optional)").setView(input)
-        .setPositiveButton("Update genres") { _, _ ->
-            Library.setLastFmKey(this, input.text.toString().trim())
-            Toast.makeText(this, "Updating genres. Keep the app open.", Toast.LENGTH_LONG).show()
-            thread {
-                var changed = 0
-                for (song in Library.songs(this)) {
-                    if (Library.betterGenre(this, song)) {
-                        // reload so play counts changed meanwhile are kept
-                        Library.songs(this).find { it.getString("uri") == song.getString("uri") }
-                            ?.let { Library.save(this, it.put("genre", song.getString("genre"))); changed++ }
-                    }
-                    Thread.sleep(500)
-                }
-                runOnUiThread { Toast.makeText(this, "Updated $changed genres", Toast.LENGTH_LONG).show() }
+private fun Activity.updateGenres() {
+    Toast.makeText(this, "Updating genres. Keep the app open.", Toast.LENGTH_LONG).show()
+    thread {
+        var changed = 0
+        for (song in Library.songs(this)) {
+            if (Library.betterGenre(this, song)) {
+                // reload so play counts changed meanwhile are kept
+                Library.songs(this).find { it.getString("uri") == song.getString("uri") }
+                    ?.let { Library.save(this, it.put("genre", song.getString("genre"))); changed++ }
+                Thread.sleep(1000)
             }
         }
-        .setNegativeButton("Cancel", null).show()
-}
-
-private fun Activity.colors() {
-    val names = arrayOf("Green accent", "Blue accent", "Purple accent", "Pink accent", "Orange accent",
-        "Dark background", "Pure black background", "Navy background", "Plum background")
-    val values = arrayOf("#1DB954", "#3D8BFF", "#A970FF", "#FF5C9A", "#FF8A3D", "#0B0B0F", "#000000", "#0B1426", "#1A0D1C")
-    sheet("App colors", names) { i ->
-        store(this).edit().putInt(if (i < 5) "accent" else "bg", android.graphics.Color.parseColor(values[i])).apply()
-        recreate()
+        runOnUiThread { Toast.makeText(this, "Updated $changed genres", Toast.LENGTH_LONG).show() }
     }
 }
 
@@ -366,4 +354,14 @@ fun Activity.sheet(title: String, items: Array<String>, onPick: (Int) -> Unit) {
     }
     dialog.show()
     dialog.window?.setLayout(-1, -2)
+}
+
+/** Hands a search over to the official YouTube Music app, or the browser. */
+fun Activity.openYouTubeMusic(words: String) {
+    val address = if (words.isBlank()) "https://music.youtube.com/" else "https://music.youtube.com/search?q=" + Uri.encode(words)
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
+    } catch (_: Exception) {
+        Toast.makeText(this, "No app can open that", Toast.LENGTH_SHORT).show()
+    }
 }
