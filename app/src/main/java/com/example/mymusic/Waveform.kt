@@ -28,6 +28,7 @@ private fun levels(c: Context, uri: String, partly: (FloatArray) -> Unit): Float
     }
     val source = MediaExtractor()
     var codec: MediaCodec? = null
+    // the quick scan: short pieces from across the song
     try {
         source.setDataSource(c, Uri.parse(uri), null)
         val track = (0 until source.trackCount).first {
@@ -74,16 +75,96 @@ private fun levels(c: Context, uri: String, partly: (FloatArray) -> Unit): Float
             if (count > 0) loud[point] = sum / count
             if (point % 12 == 11) partly(scaled())
         }
+    } catch (e: Exception) {
+        android.util.Log.w("Waveform", "quick scan failed", e)
     } finally {
         codec?.release()
         source.release()
     }
+    // some files give silence after every jump, so read those from start to end instead
+    if (loud.count { it > 0f } < BARS / 2) wholeSong(c, uri).copyInto(loud)
     check(loud.any { it > 0f }) { "no sound could be read" }
     val result = scaled()
     val temp = File.createTempFile("wave", null, c.filesDir)
     temp.writeText(result.joinToString(","))
     temp.renameTo(cache)
     return result
+}
+
+/** Slower but dependable: decodes the whole song in order, without any jumping. */
+private fun wholeSong(c: Context, uri: String): FloatArray {
+    val source = MediaExtractor()
+    var codec: MediaCodec? = null
+    val heard = ArrayList<Float>()
+    try {
+        source.setDataSource(c, Uri.parse(uri), null)
+        val track = (0 until source.trackCount).first {
+            source.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/")
+        }
+        source.selectTrack(track)
+        val format = source.getTrackFormat(track)
+        val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        codec = decoder
+        decoder.configure(format, null, null, 0)
+        decoder.start()
+        val info = MediaCodec.BufferInfo()
+        var fed = false
+        var decimals = false
+        var waits = 0
+        // give up if the decoder stops answering
+        while (waits < 200) {
+            if (!fed) {
+                val input = decoder.dequeueInputBuffer(2000)
+                if (input >= 0) {
+                    val size = source.readSampleData(decoder.getInputBuffer(input)!!, 0)
+                    if (size >= 0) {
+                        decoder.queueInputBuffer(input, 0, size, source.sampleTime, 0)
+                        source.advance()
+                    } else {
+                        decoder.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        fed = true
+                    }
+                }
+            }
+            val out = decoder.dequeueOutputBuffer(info, 5000)
+            if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val made = decoder.outputFormat
+                // 4 means the samples are decimals rather than whole numbers
+                decimals = made.containsKey(MediaFormat.KEY_PCM_ENCODING) && made.getInteger(MediaFormat.KEY_PCM_ENCODING) == 4
+            }
+            if (out >= 0) {
+                waits = 0
+                val buffer = decoder.getOutputBuffer(out)!!
+                buffer.position(info.offset)
+                buffer.limit(info.offset + info.size)
+                val bytes = buffer.slice().order(ByteOrder.nativeOrder())
+                var sum = 0f
+                var count = 0
+                if (decimals) {
+                    val pcm = bytes.asFloatBuffer()
+                    for (i in 0 until pcm.limit() step 8) { sum += Math.abs(pcm.get(i)) * 32767f; count++ }
+                } else {
+                    val pcm = bytes.asShortBuffer()
+                    for (i in 0 until pcm.limit() step 8) { sum += Math.abs(pcm.get(i).toInt()).toFloat(); count++ }
+                }
+                if (count > 0) heard.add(sum / count)
+                decoder.releaseOutputBuffer(out, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            } else waits++
+        }
+    } finally {
+        codec?.release()
+        source.release()
+    }
+    // squeeze however many pieces were decoded into the number of bars
+    return FloatArray(BARS) { bar ->
+        if (heard.isEmpty()) return@FloatArray 0f
+        val from = (bar.toLong() * heard.size / BARS).toInt()
+        val to = maxOf(from + 1, ((bar + 1L) * heard.size / BARS).toInt())
+        var sum = 0f
+        for (i in from until to) sum += heard[i]
+        sum / (to - from)
+    }
 }
 
 /** A timeline shaped like the song. Tap or drag to seek. */
