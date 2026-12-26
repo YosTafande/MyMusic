@@ -259,7 +259,8 @@ class MainActivity : Activity() {
         top.addView(chip("Save") {
             val uris = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.distinct()
             newPlaylist { name ->
-                Library.savePlaylists(this, Library.playlists(this).put(name, org.json.JSONArray(uris)))
+                val old = Library.playlist(this, name).map { it.getString("uri") }
+                Library.savePlaylists(this, Library.playlists(this).put(name, org.json.JSONArray((old + uris).distinct())))
                 Toast.makeText(this, "Saved ${uris.size} songs to $name", Toast.LENGTH_SHORT).show()
             }
         })
@@ -671,6 +672,21 @@ class MainActivity : Activity() {
         val stage = FrameLayout(this)
         stage.addView(art, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
         stage.addView(scroller, -1, -1)
+        // swipe the cover to change songs, double tap it to like
+        var startX = 0f
+        art.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) startX = e.rawX
+            if (e.action == MotionEvent.ACTION_UP) {
+                val moved = e.rawX - startX
+                if (moved < -dp(70)) p.seekToNextMediaItem()
+                else if (moved > dp(70)) p.seekToPreviousMediaItem()
+                else if (Math.abs(moved) < dp(12) && doubleTap("cover")) current()?.let {
+                    Library.save(this, it.put("liked", 1).put("disliked", 0))
+                    Toast.makeText(this, "Liked", Toast.LENGTH_SHORT).show()
+                }
+            }
+            true
+        }
         page.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val title = label("", 22f).apply {
@@ -827,6 +843,7 @@ class MainActivity : Activity() {
                     total.text = clock(p.duration)
                 }
                 elapsed.text = clock(p.currentPosition)
+                showLiked(song)
                 actions[1].alpha = if (song.optInt("disliked") == 1) 1f else 0.4f
                 val inList = Library.playlists(this@MainActivity).toString().contains(org.json.JSONObject.quote(songId).trim('"'))
                 actions[3].alpha = if (inList) 1f else 0.4f
