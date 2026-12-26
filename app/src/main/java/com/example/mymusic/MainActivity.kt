@@ -486,6 +486,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        kotlin.concurrent.thread { Library.retryMissing(applicationContext) }
         syncFolders { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
     }
 
