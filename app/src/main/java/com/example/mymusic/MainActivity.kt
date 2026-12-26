@@ -388,7 +388,7 @@ class MainActivity : Activity() {
     }
 
     private fun mixes() {
-        sheet("Mixes", arrayOf("💎   Forgotten favorites", "🆕   Never played", "🕘   Recently played", "👯   Find duplicates")) { i ->
+        sheet("Mixes", arrayOf("💎   Forgotten favorites", "🆕   Never played", "🕘   Recently played", "👯   Find duplicates", "📻   Similar to this song", "🎲   Surprise me")) { i ->
             val all = Library.songs(this)
             val monthAgo = System.currentTimeMillis() - 30 * 86_400_000L
             val picked = when (i) {
@@ -396,6 +396,15 @@ class MainActivity : Activity() {
                 1 -> all.filter { it.optInt("plays") + it.optInt("skips") == 0 && it.optLong("last") == 0L }.shuffled()
                 2 -> all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }.take(50)
                 // same title and artist more than once, listed side by side
+                4 -> {
+                    val now = current()
+                    if (now == null) emptyList() else all.map { song ->
+                        song to (if (song.optString("artist") == now.optString("artist")) 2 else 0) +
+                            (if (song.optString("genre") == now.optString("genre")) 1 else 0)
+                    }.filter { it.second > 0 && it.first.getString("uri") != now.getString("uri") }
+                        .sortedByDescending { it.second }.map { it.first }.take(30)
+                }
+                5 -> Library.recommended(this).filter { it.optInt("disliked") == 0 }.take(60).shuffled().take(20)
                 else -> all.groupBy { "${it.getString("title")}|${it.optString("artist")}".lowercase() }
                     .values.filter { it.size > 1 }.flatten()
             }
