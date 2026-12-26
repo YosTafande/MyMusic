@@ -229,6 +229,31 @@ object Library {
         } catch (_: Exception) { }
     }
 
+    @Volatile private var retrying = false
+
+    /** Looks again for missing lyrics and covers: a few songs at a time, each at most every 3 days. */
+    fun retryMissing(c: Context) {
+        if (retrying) return
+        retrying = true
+        try {
+            val due = songs(c).filter {
+                (it.optString("lyrics").isEmpty() || it.optString("art").isEmpty()) &&
+                    System.currentTimeMillis() - it.optLong("tried") > 3 * 86_400_000L
+            }.take(5)
+            for (song in due) {
+                val found = JSONObject(song.toString())
+                if (found.optString("lyrics").isEmpty()) lyrics(found)
+                if (found.optString("art").isEmpty()) keepArt(c, found, "")
+                // reload, so anything changed meanwhile is kept and deleted songs stay deleted
+                val now = songs(c).find { it.getString("uri") == song.getString("uri") } ?: continue
+                for (key in listOf("lyrics", "synced", "art"))
+                    if (now.optString(key).isEmpty() && found.optString(key).isNotEmpty()) now.put(key, found.getString(key))
+                save(c, now.put("tried", System.currentTimeMillis()))
+            }
+        } catch (_: Exception) {
+        } finally { retrying = false }
+    }
+
     fun removed(c: Context): Set<String> = prefs(c).getStringSet("removed", emptySet())!!
 
     /** Removes the song from the app and its playlists, with its saved cover. */
@@ -258,11 +283,20 @@ object Library {
         return current
     }
 
+    /** Strips the junk that downloaders and video titles add. */
+    fun tidy(text: String) = text
+        .replace(Regex("""(?i)\b(y2mate|ssyoutube|snaptube|tubidy|mp3juice|savefrom)(\.(com|net|cc))?\b|\bwww\.\S+"""), " ")
+        .replace(Regex("""(?i)\bofficial\s+(music\s+)?(video|audio)\b|\blyrics?\s+video\b|-\s*topic\b"""), " ")
+        .replace(Regex("الكليب الرسمي|فيديو كليب|حصريا|حصرياً"), " ")
+        .replace(Regex("""[(\[]\s*[)\]]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim(' ', '-', '|')
+
     fun clean(name: String) = name.substringBeforeLast('.')
         .replace('_', ' ')
         .replace(Regex("""[(\[][^)\]]*(official|video|audio|lyric|HD|4K|\d+kbps)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""^\d{1,3}\s*[.\-]\s*"""), "")
-        .trim()
+        .trim().let(::tidy)
 
     /** Reads the file's own tags, falling back to the file name. */
     fun read(c: Context, uri: Uri): JSONObject {
@@ -284,7 +318,7 @@ object Library {
         val name = if (title.isNullOrBlank()) clean(file) else title
         val song = JSONObject().put("uri", uri.toString()).put("title", name)
             .put("artist", artist ?: "").put("genre", genre ?: "")
-            .put("query", listOfNotNull(artist, name).joinToString(" "))
+            .put("query", tidy(listOfNotNull(artist, name).joinToString(" ")))
         val length = MediaMetadataRetriever()
         try {
             length.setDataSource(c, uri)
@@ -311,7 +345,21 @@ object Library {
     fun soundsLike(text: String, typed: String): Boolean {
         val have = text.split(" ").map(::sound)
         val want = typed.trim().split(" ").map(::sound)
-        return want.all { w -> w.length >= 2 && have.any { it.startsWith(w) } }
+        if (want.all { w -> w.length >= 2 && have.any { it.startsWith(w) } }) return true
+        // forgive one typo in longer words
+        val words = text.lowercase().split(" ")
+        return typed.lowercase().trim().split(" ").all { t ->
+            words.any { it.startsWith(t) || (t.length >= 4 && oneTypo(it, t)) }
+        }
+    }
+
+    private fun oneTypo(a: String, b: String): Boolean {
+        if (Math.abs(a.length - b.length) > 1) return false
+        var i = 0
+        while (i < minOf(a.length, b.length) && a[i] == b[i]) i++
+        // a wrong, missing, extra or swapped letter
+        return a.drop(i + 1) == b.drop(i + 1) || a.drop(i + 1) == b.drop(i) || a.drop(i) == b.drop(i + 1) ||
+            (i + 1 < minOf(a.length, b.length) && a[i] == b[i + 1] && a[i + 1] == b[i] && a.drop(i + 2) == b.drop(i + 2))
     }
 
     private fun words(s: String) = s.lowercase().split(Regex("""[^\p{L}\p{M}\p{N}]+"""))
