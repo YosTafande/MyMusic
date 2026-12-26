@@ -199,7 +199,7 @@ object Library {
     @Synchronized fun delete(c: Context, uri: String) {
         prefs(c).edit().putStringSet("removed", removed(c) + uri).apply()
         val all = songs(c)
-        all.find { it.getString("uri") == uri }?.let { removeFile(it.optString("art")) }
+        all.find { it.getString("uri") == uri }?.let { java.io.File(it.optString("local")).delete(); removeFile(it.optString("art")) }
         all.removeAll { it.getString("uri") == uri }
         prefs(c).edit().putString("songs", JSONArray(all).toString()).apply()
         val p = playlists(c)
@@ -397,43 +397,60 @@ object Library {
      * Likes and full listens build your taste. A skip only counts in the mood it happened in,
      * only after repeated skips, and never against a liked song.
      */
+    /**
+     * 1. Songs heard recently wait until most of the library has had a turn.
+     * 2. The rest are ordered by how well they suit this mood, with some surprise.
+     * 3. Adored songs and artists are spread out.
+     */
     fun recommended(c: Context): List<JSONObject> {
         val all = songs(c)
         val mood = mood(c)
         guessGenres(c, all)
-        fun taste(key: String, value: (JSONObject) -> Double) = all.groupBy { it.optString(key) }
-            .mapValues { (k, v) -> if (k.isEmpty()) 0.0 else v.sumOf(value) / v.size }
-        val overall = { s: JSONObject -> s.optInt("plays") + 3.0 * s.optInt("liked") }
-        val artists = taste("artist", overall)
-        val genres = taste("genre", overall)
-        val moodGenres = taste("genre") { it.optInt("plays_$mood").toDouble() }
-        val recent = all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }
-            .take(5).map { it.optString("genre") }.filter { it.isNotEmpty() }
-        fun vibe(genre: String) = if (genre.isEmpty() || recent.isEmpty()) 0.0 else
-            recent.sumOf { if (it == genre) 1.0 else if (family(it) == family(genre)) 0.5 else 0.0 } * 4 / recent.size
-        return all.map {
+        // how often songs of this artist or genre are finished rather than skipped, from 0 to 1
+        fun finished(key: String) = all.groupBy { it.optString(key) }.mapValues { (k, v) ->
+            if (k.isEmpty()) 0.5 else (v.sumOf { it.optInt("plays") } + 1.0) /
+                (v.sumOf { it.optInt("plays") + it.optInt("skips") } + 2.0)
+        }
+        val artists = finished("artist")
+        val genres = finished("genre")
+        val score = all.associate {
             val plays = it.optInt("plays_$mood")
-            val penalty = if (it.optInt("liked") == 1) 0 else maxOf(0, it.optInt("skips_$mood") - plays - 2)
-            it to (2 * (artists[it.optString("artist")] ?: 0.0) + (genres[it.optString("genre")] ?: 0.0) +
-                2 * (moodGenres[it.optString("genre")] ?: 0.0) + minOf(plays, 5) +
-                3 * it.optInt("liked") - penalty + Math.random() * 3 +
-                (if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0) -
-                (if (System.currentTimeMillis() - it.optLong("last") < 2 * 3600_000L) 6 else 0) -
-                100 * it.optInt("disliked") + vibe(it.optString("genre")) + adore(it) + sessionScore(it.optString("genre")) +
-                (if (moodFits(mood, it.optString("genre"))) 4 else 0))
-        }.sortedByDescending { it.second }.map { it.first }.let(::mixArtists)
+            val skips = it.optInt("skips_$mood")
+            val inMood = (plays + 1.0) / (plays + skips + 2.0)
+            // a like is a small nudge, stronger in a mood where you've actually played the song
+            val liked = if (it.optInt("liked") == 1) (if (plays > 0) 1.2 else 0.5) else 0.0
+            val unheard = if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0
+            val fits = if (moodFits(mood, it.optString("genre"))) 1.0 else 0.0
+            it.getString("uri") to (4 * inMood + 1.5 * (artists[it.optString("artist")] ?: 0.5) +
+                1.5 * (genres[it.optString("genre")] ?: 0.5) + liked + unheard + fits +
+                sessionScore(it.optString("genre")).coerceIn(-3.0, 3.0) * 0.5 + Math.random() * 3)
+        }
+        // the most recently heard 60% of the library rests, oldest of them coming back first
+        val resting = all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }
+            .take(all.size * 6 / 10).map { it.getString("uri") }.toSet()
+        val (waiting, ready) = all.filter { it.optInt("disliked") == 0 }.partition { it.getString("uri") in resting }
+        val ordered = ready.sortedByDescending { score[it.getString("uri")] } + waiting.sortedBy { it.optLong("last") }
+        return spread(ordered) + all.filter { it.optInt("disliked") == 1 }
+    }
+
+    /** At most one adored song in every 8, and no artist twice within 3 songs, where possible. */
+    private fun spread(ranked: List<JSONObject>): List<JSONObject> {
+        val left = ranked.toMutableList()
+        val out = mutableListOf<JSONObject>()
+        while (left.isNotEmpty()) {
+            val adoredLately = out.takeLast(7).any { it.optInt("adored") == 1 }
+            val artists = out.takeLast(2).map { it.optString("artist") }
+            fun adoreOk(s: JSONObject) = !adoredLately || s.optInt("adored") == 0
+            // only look a little way ahead, so resting songs don't jump the line
+            val near = left.take(25)
+            var i = near.indexOfFirst { adoreOk(it) && it.optString("artist") !in artists }
+            if (i < 0) i = near.indexOfFirst(::adoreOk)
+            out.add(left.removeAt(maxOf(i, 0)))
+        }
+        return out
     }
 
     private fun skippingALot() = session.takeLast(6).count { it.third < 0 } >= 3
-
-    /** Adored songs: once per sitting (3 hours), now and then, or sooner when you keep skipping. */
-    private fun adore(s: JSONObject): Double = when {
-        s.optInt("adored") == 0 -> 0.0
-        System.currentTimeMillis() - s.optLong("last") < 3 * 3600_000L -> -100.0
-        skippingALot() -> 30.0
-        Math.random() < 0.25 -> 10.0
-        else -> 1.0
-    }
 
     /** An adored song that hasn't played this sitting, offered when you keep skipping. */
     fun comfort(c: Context): JSONObject? = if (!skippingALot()) null else songs(c).filter {
@@ -452,18 +469,6 @@ object Library {
             "pop" to listOf("pop")
         )
         return groups.entries.find { e -> e.value.any { it in g } }?.key ?: g
-    }
-
-    /** Avoids the same artist twice in a row where another choice exists. */
-    private fun mixArtists(ranked: List<JSONObject>): List<JSONObject> {
-        val left = ranked.toMutableList()
-        val mixed = mutableListOf<JSONObject>()
-        while (left.isNotEmpty()) {
-            val last = mixed.lastOrNull()?.optString("artist")
-            val i = left.indexOfFirst { it.optString("artist") != last && it.optInt("disliked") == 0 }
-            mixed.add(left.removeAt(maxOf(i, 0)))
-        }
-        return mixed
     }
 }
 

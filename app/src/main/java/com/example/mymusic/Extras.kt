@@ -152,23 +152,30 @@ object Sound {
 fun Activity.toolsMenu() {
     val fade = store(this).getBoolean("fade", false)
     val align = store(this).getBoolean("align", true)
-    val items = arrayOf("📁   Add a whole folder", "💾   Back up", "♻   Restore", "🎚   Equalizer and bass",
-        if (fade) "🌊   Fade between songs: on" else "🌊   Fade between songs: off", "📊   This week's stats",
-        "🏷   Better genres",
-        if (align) "🎯   Fit lyrics to pauses: on" else "🎯   Fit lyrics to pauses: off", "🎨   App colors", "▶   Open YouTube Music")
-    sheet("Tools", items) { i ->
-        when (i) {
-            0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
-            1 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
-                .putExtra(Intent.EXTRA_TITLE, "mymusic-backup.json"), 5)
-            2 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 6)
-            3 -> Sound.dialog(this)
-            4 -> store(this).edit().putBoolean("fade", !fade).apply()
-            5 -> stats()
-            6 -> updateGenres()
-            7 -> store(this).edit().putBoolean("align", !align).apply()
-            8 -> colors()
-            else -> openYouTubeMusic("")
+    fun on(value: Boolean) = if (value) "On" else "Off"
+    sheet("Settings", arrayOf("🎵   Music library", "🔊   Sound", "📝   Lyrics", "🎨   Appearance",
+        "💾   Backup", "📊   Listening stats")) { section ->
+        when (section) {
+            0 -> sheet("Music library", arrayOf("📁   Add a music folder", "🏷   Fill in missing genres", "▶   Open YouTube Music")) { i ->
+                when (i) {
+                    0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
+                    1 -> updateGenres()
+                    else -> openYouTubeMusic("")
+                }
+            }
+            1 -> sheet("Sound", arrayOf("🎚   Equalizer and bass", "🌊   Fade between songs: ${on(fade)}")) { i ->
+                if (i == 0) Sound.dialog(this) else store(this).edit().putBoolean("fade", !fade).apply()
+            }
+            2 -> sheet("Lyrics", arrayOf("🎯   Auto-adjust lyric timing: ${on(align)}")) { _ ->
+                store(this).edit().putBoolean("align", !align).apply()
+            }
+            3 -> colors()
+            4 -> sheet("Backup", arrayOf("💾   Save a backup", "♻   Restore a backup")) { i ->
+                if (i == 0) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+                    .putExtra(Intent.EXTRA_TITLE, "mymusic-backup.json"), 5)
+                else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 6)
+            }
+            else -> stats()
         }
     }
 }
