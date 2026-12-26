@@ -21,6 +21,11 @@ An Android music player for the audio files already on your phone. It finds song
 - Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
 - Waveform timeline, wave animation, resume where you left off, and a home screen widget.
 
+### Extras
+- **Select many songs:** hold one, tap others, then add them to a playlist or the queue.
+- **Lyrics card:** from a song's menu, pick up to 6 lines and share them as a picture.
+- **Skip silence:** Settings, then Sound.
+
 ### Likes and recommendations
 - **Heart** likes a song (red). **Double tap** adores it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.
 - **Thumbs down** pushes a song to the bottom in every mood.
