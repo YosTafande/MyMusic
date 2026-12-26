@@ -568,14 +568,16 @@ object Library {
 }
 
 /** Re-ranks the songs after the current one. The song playing is not touched. */
-/** Artists in `avoid` were just skipped, so they go to the back. */
+/** Genres in `avoid` were just skipped, so they move down. */
 fun reorderUpcoming(c: Context, p: Player, avoid: Set<String> = emptySet()) {
     val from = p.currentMediaItemIndex + 1
     if (from >= p.mediaItemCount) return
-    val order = Library.recommended(c).map { it.getString("uri") }
+    val ranked = Library.recommended(c)
+    val order = ranked.map { it.getString("uri") }
+    val genres = ranked.associate { it.getString("uri") to it.optString("genre") }
     val upcoming = (from until p.mediaItemCount).map { p.getMediaItemAt(it) }.sortedBy {
-        val artist = it.mediaMetadata.artist?.toString() ?: ""
-        order.indexOf(it.mediaId) + if (artist.isNotEmpty() && artist in avoid) order.size else 0
+        val genre = genres[it.mediaId] ?: ""
+        order.indexOf(it.mediaId) + if (genre.isNotEmpty() && genre in avoid) order.size else 0
     }
     p.replaceMediaItems(from, p.mediaItemCount, upcoming)
 }

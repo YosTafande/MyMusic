@@ -122,7 +122,6 @@ class MainActivity : Activity() {
         chips.addView(chip("Mixes") { mixes() })
         chips.addView(chip("Online") { openOnline(player) })
         chips.addView(chip("⚙ Settings") { toolsMenu() })
-        chips.addView(chip("✨ Mixes") { mixes() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
         list = ListView(this).apply { divider = null }
@@ -388,7 +387,9 @@ class MainActivity : Activity() {
     }
 
     private fun mixes() {
-        sheet("Mixes", arrayOf("💎   Forgotten favorites", "🆕   Never played", "🕘   Recently played", "👯   Find duplicates", "📻   Similar to this song", "🎲   Surprise me")) { i ->
+        cards("Mixes", listOf("💎|Forgotten favorites|Loved, not heard lately", "🆕|Never played|Give them a chance",
+            "🕘|Recently played|Pick up again", "👯|Duplicates|Find double copies", "📻|Similar|Like this song",
+            "🎲|Surprise me|20 good picks")) { i ->
             val all = Library.songs(this)
             val monthAgo = System.currentTimeMillis() - 30 * 86_400_000L
             val picked = when (i) {
@@ -526,24 +527,6 @@ class MainActivity : Activity() {
         syncFolders { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
     }
 
-    /** Ready-made lists built from your listening. */
-    private fun mixes() {
-        sheet("Mixes", arrayOf("🆕   Never played", "🕰   Not heard in a while", "🔥   Most played",
-            "📥   Recently added", "🎲   Surprise me", "👯   Possible duplicates")) { i ->
-            val all = Library.songs(this)
-            val list = when (i) {
-                0 -> all.filter { it.optInt("plays") + it.optInt("skips") == 0 }
-                1 -> all.filter { it.optLong("last") > 0 }.sortedBy { it.optLong("last") }.take(30)
-                2 -> all.filter { it.optInt("plays") > 0 }.sortedByDescending { it.optInt("plays") }.take(30)
-                3 -> all.reversed().take(30)
-                4 -> all.filter { it.optInt("disliked") == 0 }.shuffled().take(20)
-                else -> all.groupBy { "${it.getString("title")}|${it.optString("artist")}".lowercase() }
-                    .values.filter { it.size > 1 }.flatten()
-            }
-            if (list.isEmpty()) Toast.makeText(this, "Nothing in this mix yet", Toast.LENGTH_SHORT).show()
-            else show(list)
-        }
-    }
 
     private fun toggle() { player?.let { if (it.isPlaying) it.pause() else it.play() } }
 
