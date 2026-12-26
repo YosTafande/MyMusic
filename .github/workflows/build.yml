@@ -1,5 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,8 +14,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: "8.9"
-      - run: gradle assembleDebug
+      - name: Load the signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/key.p12"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/key.p12" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REPOSITORY" = "YosTafande/MyMusic" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "::error::Add the SIGNING_KEY and SIGNING_PASSWORD secrets in Settings"
+            exit 1
+          else
+            echo "::warning::No signing key, using a temporary debug key"
+          fi
+      - run: gradle assembleRelease
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+      - run: cp app/build/outputs/apk/release/app-release.apk MyMusic.apk
       - uses: actions/upload-artifact@v6
         with:
           name: MyMusic
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: MyMusic.apk

@@ -11,14 +11,13 @@ Android 8.0 or newer · No account · No ads
 
 </div>
 
-<!-- SCREENSHOTS: remove this line and the closing one once the pictures are in docs/screenshots
 <p align="center">
-  <img src="docs/screenshots/home.jpg" width="24%" alt="Home">
-  <img src="docs/screenshots/player.jpg" width="24%" alt="Player">
-  <img src="docs/screenshots/queue.jpg" width="24%" alt="Queue">
-  <img src="docs/screenshots/themes.jpg" width="24%" alt="Themes">
+  <img src="docs/screenshots/home.png" width="19%" alt="Song list">
+  <img src="docs/screenshots/player.png" width="19%" alt="Player">
+  <img src="docs/screenshots/lyrics.png" width="19%" alt="Synced lyrics">
+  <img src="docs/screenshots/queue.png" width="19%" alt="Queue">
+  <img src="docs/screenshots/themes.png" width="19%" alt="Theme picker">
 </p>
--->
 
 ## Install
 1. Tap **Download APK** above on your phone.
@@ -79,7 +78,7 @@ AI (Claude, by Anthropic) was heavily used to build this app. It wrote the code,
 With JDK 17, the Android SDK and Gradle 8.9:
 
 ```
-gradle assembleDebug
+gradle assembleRelease
 ```
 
-The APK ends up in `app/build/outputs/apk/debug/`.
+The APK ends up in `app/build/outputs/apk/release/`. Your build is signed with your own debug key, so it can't install over an official release.

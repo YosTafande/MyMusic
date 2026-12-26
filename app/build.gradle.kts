@@ -3,16 +3,23 @@ android {
     namespace = "com.example.mymusic"
     compileSdk = 35
     defaultConfig { applicationId = "com.example.mymusic"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "1.0" }
-    // the same key on every build, so new versions install over the old one
+    // The signing key is never stored in the repository. GitHub Actions supplies it from a secret,
+    // so only the owner's builds can update an installed copy of the app.
+    val key = System.getenv("SIGNING_KEYSTORE")?.let { file(it) }?.takeIf { it.isFile }
     signingConfigs {
-        getByName("debug") {
-            storeFile = file("mymusic.p12")
+        if (key != null) create("owner") {
+            storeFile = key
             storeType = "PKCS12"
-            storePassword = "android"
+            storePassword = System.getenv("SIGNING_PASSWORD")
             keyAlias = "mymusic"
-            keyPassword = "android"
+            keyPassword = System.getenv("SIGNING_PASSWORD")
         }
     }
+    // without the key, a build is signed with the machine's own throwaway debug key
+    buildTypes {
+        getByName("release") { signingConfig = signingConfigs.getByName(if (key != null) "owner" else "debug") }
+    }
+    lint { checkReleaseBuilds = false }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
