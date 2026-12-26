@@ -263,7 +263,7 @@ class MainActivity : Activity() {
         }
         list.setOnItemClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) { if (selected.isNotEmpty()) pickSong(i) else if (doubleTap("song:${shown[i].getString("uri")}")) play(i) } else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
+            if (names == null) { if (selected.isEmpty()) play(i) else pickSong(i) } else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
                 openList(names[i - 1])
                 if (shown.isEmpty()) addSongs(names[i - 1])
             }

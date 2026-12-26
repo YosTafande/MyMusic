@@ -17,7 +17,7 @@ An Android music player for the audio files already on your phone. It finds song
 
 ### Playback
 - Background playback with notification, lock screen and Bluetooth controls.
-- Swipe the mini player to change songs. Swipe a song right to play it next. Double tap a song to play it.
+- Swipe the mini player to change songs. Swipe a song right to play it next. Double tap a song in the queue to play it.
 - Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
 - The screen stays on while the player is open and playing.
 - Hold and drag to reorder the queue.
