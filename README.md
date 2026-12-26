@@ -1,64 +1,85 @@
-# My Music
+<div align="center">
 
-An Android music player for the audio files already on your phone. It finds song details, covers and lyrics, plays in the background, and learns what you like.
+# 🎵 My Music
 
-## Built with AI
-**AI (Claude, by Anthropic) was heavily used to develop this app.** It wrote the code guided by the project owner’s ideas, testing and feedback. So treat it as a hobby project and expect bugs tho I myself found None Till Now.
+**An Android music player for the songs already on your phone.**
+It finds covers and lyrics, plays in the background, and learns what you like.
+
+[![Download APK](https://img.shields.io/badge/Download-APK-1DB954?style=for-the-badge&logo=android&logoColor=white)](https://github.com/YosTafande/MyMusic/releases/latest/download/MyMusic.apk)
+
+Android 8.0 or newer · No account · No ads
+
+</div>
+
+<!-- SCREENSHOTS: remove this line and the closing one once the pictures are in docs/screenshots
+<p align="center">
+  <img src="docs/screenshots/home.jpg" width="24%" alt="Home">
+  <img src="docs/screenshots/player.jpg" width="24%" alt="Player">
+  <img src="docs/screenshots/queue.jpg" width="24%" alt="Queue">
+  <img src="docs/screenshots/themes.jpg" width="24%" alt="Themes">
+</p>
+-->
+
+## Install
+1. Tap **Download APK** above on your phone.
+2. Open the file. If Android asks, allow your browser to install apps.
+3. Open My Music, tap **+ Add music** and pick songs or a whole folder.
 
 ## Features
 
-### Library
-- Add single MP4/M4A files or whole folders. Added folders are checked for new songs when you open the app.
-- Search by title, artist, album or lyrics, with sound-based matching between Arabic and English names.
-- Sort, genre filter, playlists, liked songs and song counts.
-- Play, shuffle, queue or rename a playlist by holding it. Search while adding songs to one.
-- Your sort order is remembered, and lists show their total playing time.
-- Deleting a song removes it from the app only. The audio file stays on your phone.
+### 📚 Your library
+- Add single songs or whole folders. Folders are checked for new songs when you open the app.
+- Search by title, artist, album or lyrics, including by sound between Arabic and English names.
+- Playlists, liked songs, genres, mixes and a sort order that's remembered.
+- Hold a song to select several at once.
+- Deleting a song only removes it from the app. The file stays on your phone.
 
-### Playback
-- Background playback with notification, lock screen and Bluetooth controls.
-- Swipe the mini player to change songs. Swipe a song right to play it next. Double tap a song in the queue to play it.
-- Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
+### ▶️ Playing
+- Background playback with notification, lock screen and Bluetooth controls, plus a like button.
+- Waveform timeline, resume where you left off, and a home screen widget.
+- Equalizer, bass boost, fading, skip silence, playback speed and sleep timer.
 - The screen stays on while the player is open and playing.
-- Hold and drag to reorder the queue.
-- Waveform timeline, wave animation, resume where you left off, and a home screen widget.
 
-### Extras
-- **Select many songs:** hold one, tap others, then add them to a playlist or the queue.
-- **Lyrics card:** from a song's menu, pick up to 6 lines and share them as a picture.
-- **Skip silence:** Settings, then Sound.
+### 🔀 A queue that makes sense
+1. **Your queue:** songs you added yourself. They stay when you start another list.
+2. **Next from…:** the rest of the list you started.
+3. **Picked for you:** more songs that suit what's playing. You can switch this off.
 
-### Queue
-- **Your queue** plays first: songs added with Play next or Add to queue. Starting another list keeps them.
-- Then the rest of the list you started, then **Picked for you** (autoplay, can be switched off).
-- Hold and drag to reorder. The queue is remembered after you close the app.
-- Picks lean towards the artist and genre playing and what you usually finish after it.
+Hold and drag to reorder, double tap to play. The queue is still there after you close the app.
 
-### Handy
-- One **+ Add music** button for single songs or a whole folder.
-- Like from the notification, **Undo** after removing, and **Go to playing** in song lists.
-- Optional weekly automatic backup (Settings, then Backup).
+### 💜 It learns your taste
+- **Heart** a song to like it. **Hold** the heart to adore it. **Thumbs down** to push it away.
+- Picks use what you finish, skip and queue, the artist and genre, and the time of day.
+- Moods: Auto, Car, Chill, Workout and Focus.
 
-### Likes and recommendations
-- **Heart** likes a song (red). **Hold** the heart to adore it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.
-- **Thumbs down** pushes a song to the bottom in every mood.
-- Ranking uses plays, likes, skips, artist, genre and recent listening. Skips count against a song only in that mood, after repeats.
-- Moods: Auto, Car, Chill, Workout, Focus. Auto reacts to what you skip and finish; it can’t know how you feel.
+### 📝 Lyrics
+- Found online, or paste your own. Timed lyrics follow the song.
+- **Tap to sync** to time the lines yourself.
+- Turn a few lines into a **picture to share** (Android 10 or newer).
 
-### Lyrics
-- Searched on LRCLIB, then lyrics.ovh. You can paste or edit them.
-- Timed lyrics follow the song. **Tap to sync** lets you time each line yourself.
-- **Fit lyrics to pauses** (in Tools) nudges timing automatically and can be switched off.
+### ✨ More
+Themes with any accent colour, weekly stats, custom covers, undo, and backup by hand or every week.
 
-### Other tools
-Backup and restore, weekly stats, app colors, and custom cover pictures.
+## Privacy
+Your library, playlists and listening history stay on your phone. To find covers, details and lyrics, the app sends song and artist names to these services:
 
-## Online sources
-| Data | Sources |
+| What | Where from |
 |---|---|
 | Song details | iTunes, Deezer |
 | Covers | Your file, iTunes, Deezer, your own picture |
-| Genre | iTunes, MusicBrainz, Deezer, then a guess from your listening |
+| Genre | iTunes, MusicBrainz, Deezer |
 | Lyrics | LRCLIB, lyrics.ovh |
 
-No API keys are needed. Searches send song and artist names to these services. Results can be wrong; use **Fix match**, **Just rename** or **Change genre**.
+Matches can be wrong. Use **Fix match**, **Just rename** or **Change genre** in a song's menu.
+
+## Built with AI
+AI (Claude, by Anthropic) was heavily used to build this app. It wrote the code, guided by the owner's ideas, testing and feedback. It's a hobby project, so expect the odd bug.
+
+## Build it yourself
+With JDK 17, the Android SDK and Gradle 8.9:
+
+```
+gradle assembleDebug
+```
+
+The APK ends up in `app/build/outputs/apk/debug/`.
