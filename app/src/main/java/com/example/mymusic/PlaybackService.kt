@@ -106,12 +106,14 @@ class PlaybackService : MediaSessionService() {
                 if (!automatic && reason != Player.DISCONTINUITY_REASON_SEEK) return
                 val verdict = if (automatic) "plays" else Library.judge(this@PlaybackService, id, old.positionMs)
                 skipsInRow = if (verdict == "skips") skipsInRow + 1 else 0
-                if (skipsInRow == 0) skipped.clear() else skipped.add(old.mediaItem?.mediaMetadata?.artist?.toString() ?: "")
+                if (skipsInRow == 0) skipped.clear() else skipped.add(id)
                 Library.count(this@PlaybackService, id, verdict)
                 // a few skips in a row: the current order isn't working
                 if (skipsInRow >= 3) {
                             android.os.Handler(player.applicationLooper).post {
-                        reorderUpcoming(this@PlaybackService, player, skipped.toSet())
+                        val genres = Library.songs(this@PlaybackService).filter { it.getString("uri") in skipped }
+                            .map { it.optString("genre") }.toSet()
+                        reorderUpcoming(this@PlaybackService, player, genres)
                         skipped.clear()
                         android.widget.Toast.makeText(this@PlaybackService, "Queue changed", android.widget.Toast.LENGTH_SHORT).show()
                     }

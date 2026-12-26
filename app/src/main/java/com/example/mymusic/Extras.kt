@@ -98,8 +98,8 @@ fun Activity.toolsMenu() {
     val fade = store(this).getBoolean("fade", false)
     val align = store(this).getBoolean("align", true)
     fun on(value: Boolean) = if (value) "On" else "Off"
-    sheet("Settings", arrayOf("🎵   Music library", "🔊   Sound", "📝   Lyrics", "🎨   Appearance",
-        "💾   Backup", "📊   Listening stats")) { section ->
+    cards("Settings", listOf("🎵|Music|Folders and genres", "🔊|Sound|Equalizer and fading",
+        "📝|Lyrics|Timing", "🎨|Appearance|Your colours", "💾|Backup|Save or restore", "📊|Stats|Your week in music")) { section ->
         when (section) {
             0 -> sheet("Music library", arrayOf("📁   Add a music folder", "🏷   Fill in missing genres", "▶   Open YouTube Music")) { i ->
                 when (i) {
@@ -120,7 +120,7 @@ fun Activity.toolsMenu() {
                     .putExtra(Intent.EXTRA_TITLE, "mymusic-backup.json"), 5)
                 else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 6)
             }
-            else -> stats()
+            else -> statsScreen()
         }
     }
 }
@@ -141,18 +141,6 @@ private fun Activity.updateGenres() {
     }
 }
 
-private fun Activity.stats() {
-    val since = System.currentTimeMillis() - 7 * 86_400_000L
-    val log = JSONArray(store(this).getString("log", "[]"))
-    val byUri = Library.songs(this).associateBy { it.getString("uri") }
-    val played = (0 until log.length()).map { log.getJSONObject(it) }
-        .filter { it.getLong("t") > since }.mapNotNull { byUri[it.getString("uri")] }
-    fun top(key: String) = played.map { it.optString(key) }.filter { it.isNotEmpty() }
-        .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5)
-        .joinToString("\n") { "${it.key}: ${it.value}" }
-    val lines = listOf("SONGS") + top("title").lines() + "ARTISTS" + top("artist").lines() + "GENRES" + top("genre").lines()
-    sheet("📊   Last 7 days: ${played.size} plays", lines.toTypedArray()) { }
-}
 
 private fun Context.fileName(uri: Uri): String = try {
     contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
