@@ -119,8 +119,10 @@ class MainActivity : Activity() {
         chips.addView(chip("Genres") { pickGenre() })
         chips.addView(chip("Sort") { sort() })
         chips.addView(chip("+ Add") { pick() })
+        chips.addView(chip("Mixes") { mixes() })
         chips.addView(chip("Online") { openOnline(player) })
         chips.addView(chip("⚙ Settings") { toolsMenu() })
+        chips.addView(chip("✨ Mixes") { mixes() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
         list = ListView(this).apply { divider = null }
@@ -377,6 +379,23 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Playing next", Toast.LENGTH_SHORT).show()
     }
 
+    private fun mixes() {
+        sheet("Mixes", arrayOf("💎   Forgotten favorites", "🆕   Never played", "🕘   Recently played", "👯   Find duplicates")) { i ->
+            val all = Library.songs(this)
+            val monthAgo = System.currentTimeMillis() - 30 * 86_400_000L
+            val picked = when (i) {
+                0 -> all.filter { (it.optInt("liked") == 1 || it.optInt("plays") >= 3) && it.optLong("last") < monthAgo }.shuffled()
+                1 -> all.filter { it.optInt("plays") + it.optInt("skips") == 0 && it.optLong("last") == 0L }.shuffled()
+                2 -> all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }.take(50)
+                // same title and artist more than once, listed side by side
+                else -> all.groupBy { "${it.getString("title")}|${it.optString("artist")}".lowercase() }
+                    .values.filter { it.size > 1 }.flatten()
+            }
+            if (picked.isEmpty()) Toast.makeText(this, "Nothing here yet", Toast.LENGTH_SHORT).show()
+            else show(picked)
+        }
+    }
+
     private fun pickGenre() {
         val genres = Library.songs(this).map { it.optString("genre") }.filter { it.isNotEmpty() }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
@@ -488,6 +507,25 @@ class MainActivity : Activity() {
         super.onResume()
         kotlin.concurrent.thread { Library.retryMissing(applicationContext) }
         syncFolders { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
+    }
+
+    /** Ready-made lists built from your listening. */
+    private fun mixes() {
+        sheet("Mixes", arrayOf("🆕   Never played", "🕰   Not heard in a while", "🔥   Most played",
+            "📥   Recently added", "🎲   Surprise me", "👯   Possible duplicates")) { i ->
+            val all = Library.songs(this)
+            val list = when (i) {
+                0 -> all.filter { it.optInt("plays") + it.optInt("skips") == 0 }
+                1 -> all.filter { it.optLong("last") > 0 }.sortedBy { it.optLong("last") }.take(30)
+                2 -> all.filter { it.optInt("plays") > 0 }.sortedByDescending { it.optInt("plays") }.take(30)
+                3 -> all.reversed().take(30)
+                4 -> all.filter { it.optInt("disliked") == 0 }.shuffled().take(20)
+                else -> all.groupBy { "${it.getString("title")}|${it.optString("artist")}".lowercase() }
+                    .values.filter { it.size > 1 }.flatten()
+            }
+            if (list.isEmpty()) Toast.makeText(this, "Nothing in this mix yet", Toast.LENGTH_SHORT).show()
+            else show(list)
+        }
     }
 
     private fun toggle() { player?.let { if (it.isPlaying) it.pause() else it.play() } }
