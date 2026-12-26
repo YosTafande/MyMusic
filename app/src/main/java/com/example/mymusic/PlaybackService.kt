@@ -29,11 +29,6 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                androidx.media3.datasource.ResolvingDataSource.Factory(
-                    androidx.media3.datasource.DefaultDataSource.Factory(this)) { spec ->
-                    if (spec.uri.scheme == "mm") spec.withUri(resolveTrack(this, spec.uri)) else spec
-                }))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)

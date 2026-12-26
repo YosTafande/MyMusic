@@ -120,7 +120,6 @@ class MainActivity : Activity() {
         chips.addView(chip("Sort") { sort() })
         chips.addView(chip("+ Add") { pick() })
         chips.addView(chip("Mixes") { mixes() })
-        chips.addView(chip("Online") { openOnline(player) })
         chips.addView(chip("⚙ Settings") { toolsMenu() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
@@ -180,7 +179,7 @@ class MainActivity : Activity() {
             nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
         nav.addView(label("Online", 14f, Color.GRAY) {
-            onlineScreen(::cover) { song -> open("Home"); shown = listOf(song); play(0) }
+            openOnline(player)
         }.apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)) }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(nav)
         setContentView(root)
