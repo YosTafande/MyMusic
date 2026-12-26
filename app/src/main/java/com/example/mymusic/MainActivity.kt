@@ -365,6 +365,8 @@ class MainActivity : Activity() {
         var fingerY = 0f
         var startScroll = 0
         var redraw: () -> Unit = {}
+        // building every row of a long queue is what made it slow
+        var rowsShown = 30
 
         fun follow() {
             val view = dragging ?: return
@@ -380,7 +382,7 @@ class MainActivity : Activity() {
                 if (pair.first !== view) {
                     val shift = if (i > from && i <= to) upcoming[i - 1].first.top - pair.first.top
                         else if (i >= to && i < from) upcoming[i + 1].first.top - pair.first.top else 0
-                    pair.first.animate().translationY(shift.toFloat()).setDuration(120)
+                    pair.first.animate().translationY(shift.toFloat()).setDuration(70)
                 }
             }
         }
@@ -391,8 +393,11 @@ class MainActivity : Activity() {
                 if (dragging == null) return
                 val corner = IntArray(2)
                 scroller.getLocationOnScreen(corner)
-                val step = if (fingerY < corner[1] + dp(72)) -dp(9)
-                    else if (fingerY > corner[1] + scroller.height - dp(72)) dp(9) else 0
+                val zone = dp(110).toFloat()
+                val above = corner[1] + zone - fingerY
+                val below = fingerY - (corner[1] + scroller.height - zone)
+                val step = if (above > 0) -(dp(28) * minOf(1f, above / zone)).toInt()
+                    else if (below > 0) (dp(28) * minOf(1f, below / zone)).toInt() else 0
                 if (step != 0) { scroller.scrollBy(0, step); follow() }
                 rows.postDelayed(this, 16)
             }
@@ -425,7 +430,7 @@ class MainActivity : Activity() {
                 p.moveMediaItem(old, new)
                 if (p.getMediaItemAt(new).by() != part) p.replaceMediaItem(new, p.getMediaItemAt(new).tagged(part))
             }
-            rows.post { redraw() }
+            redraw()
         }
 
         /** The handle lifts its row at once; the rest of the row lifts it after a long press. */
@@ -445,7 +450,8 @@ class MainActivity : Activity() {
             upcoming.clear()
             val current = p.currentMediaItemIndex
             var part = ""
-            for (at in current until p.mediaItemCount) {
+            val end = minOf(p.mediaItemCount, current + 1 + rowsShown)
+            for (at in current until end) {
                 if (at == current) rows.addView(label("Now playing", 13f, Color.GRAY))
                 else if (p.getMediaItemAt(at).by() != part) {
                     part = p.getMediaItemAt(at).by()
@@ -463,7 +469,7 @@ class MainActivity : Activity() {
                                 gone.add((i - p.currentMediaItemIndex) to p.getMediaItemAt(i))
                                 p.removeMediaItem(i)
                             }
-                        rows.post { redraw() }
+                        redraw()
                         undo(rows, "Cleared your queue") {
                             for ((offset, item) in gone.reversed())
                                 p.addMediaItem(minOf(p.currentMediaItemIndex + offset, p.mediaItemCount), item)
@@ -476,7 +482,7 @@ class MainActivity : Activity() {
                 val row = LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), 0, dp(8))
                     if (at == current) background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(14).toFloat() }
-                    setOnClickListener { if (doubleTap("queue$at")) { p.seekTo(at, 0); p.play(); rows.post { draw() } } }
+                    setOnClickListener { if (doubleTap("queue$at")) { p.seekTo(at, 0); p.play(); redraw() } }
                 }
                 val art = ImageView(this)
                 cover(art, song.optString("art"))
@@ -497,7 +503,7 @@ class MainActivity : Activity() {
                             val item = p.getMediaItemAt(at)
                             val offset = at - p.currentMediaItemIndex
                             if (item.by() == "auto") Library.drop(this@MainActivity, song.getString("uri"))
-                            p.removeMediaItem(at); rows.post { draw() }
+                            p.removeMediaItem(at); redraw()
                             undo(rows, "Removed from queue") {
                                 Library.undrop(item.mediaId)
                                 p.addMediaItem(minOf(p.currentMediaItemIndex + offset, p.mediaItemCount), item)
@@ -512,16 +518,21 @@ class MainActivity : Activity() {
                 }
                 rows.addView(row, -1, -2)
             }
+            if (end < p.mediaItemCount) rows.addView(label("Show more  (${p.mediaItemCount - end} left)", 15f, GREEN) {
+                rowsShown += 30
+                redraw()
+            }.apply { gravity = Gravity.CENTER; setPadding(0, dp(18), 0, dp(24)) })
         }
-        redraw = { draw() }
+        val pending = Runnable { if (dragging == null) draw() }
+        redraw = { rows.removeCallbacks(pending); rows.post(pending) }
 
         // keeps the list right when the song changes while the queue is open
         val watcher = object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { if (dragging == null) draw() }
-            override fun onTimelineChanged(timeline: Timeline, reason: Int) { if (dragging == null) rows.post { draw() } }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = redraw()
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) = redraw()
         }
         p.addListener(watcher)
-        dialog.setOnDismissListener { hideUndo(); rows.removeCallbacks(autoScroll); p.removeListener(watcher) }
+        dialog.setOnDismissListener { hideUndo(); rows.removeCallbacks(autoScroll); rows.removeCallbacks(pending); p.removeListener(watcher) }
         dialog.setContentView(page)
         draw()
         dialog.window?.attributes?.windowAnimations = android.R.style.Animation_InputMethod
