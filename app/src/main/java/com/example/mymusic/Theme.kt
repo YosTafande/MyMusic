@@ -26,7 +26,7 @@ private fun lift(bg: Int) = mix(bg, Color.WHITE, 0.09f)
 fun surface(c: Context) = lift(c.getSharedPreferences("library", 0).getInt("bg", 0xFF0B0B0F.toInt()))
 
 /** Text that stays readable on the given colour. */
-private fun on(color: Int) =
+fun textOn(color: Int) =
     if (Color.red(color) * 299 + Color.green(color) * 587 + Color.blue(color) * 114 > 150_000) Color.BLACK else Color.WHITE
 
 /** Full-screen theme picker with a live preview. Nothing changes until you press Apply. */
@@ -90,10 +90,10 @@ fun Activity.themeStudio() {
             gravity = Gravity.CENTER_VERTICAL; background = shape(lift(bg), 18); setPadding(dp(14), dp(8), dp(8), dp(8))
         }
         mini.addView(text("Mini player", 14f), LinearLayout.LayoutParams(0, -2, 1f))
-        mini.addView(text("▶", 14f, on(accent)).apply { gravity = Gravity.CENTER; background = shape(accent, 18) }, dp(36), dp(36))
+        mini.addView(text("▶", 14f, textOn(accent)).apply { gravity = Gravity.CENTER; background = shape(accent, 18) }, dp(36), dp(36))
         preview.addView(mini, -1, -2)
         done.background = shape(accent, 24)
-        done.setTextColor(on(accent))
+        done.setTextColor(textOn(accent))
     }
 
     fun drawChoices() {

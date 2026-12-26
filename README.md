@@ -12,13 +12,15 @@ An Android music player for the audio files already on your phone. It finds song
 - Search by title, artist, album or lyrics, with sound-based matching between Arabic and English names.
 - Sort, genre filter, playlists, liked songs and song counts.
 - Play, shuffle, queue or rename a playlist by holding it. Search while adding songs to one.
-- Fast scroll bar and total playing time.
+- Your sort order is remembered, and lists show their total playing time.
 - Deleting a song removes it from the app only. The audio file stays on your phone.
 
 ### Playback
 - Background playback with notification, lock screen and Bluetooth controls.
-- Swipe the mini player to change songs. Swipe a song right to play it next. Edit the queue by dragging or using the arrows.
+- Swipe the mini player to change songs. Swipe a song right to play it next. Edit the queue by holding and dragging.
 - Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
+- The screen stays on while the player is open and playing.
+- Hold and drag to reorder the queue.
 - Waveform timeline, wave animation, resume where you left off, and a home screen widget.
 
 ### Extras
@@ -27,7 +29,7 @@ An Android music player for the audio files already on your phone. It finds song
 - **Skip silence:** Settings, then Sound.
 
 ### Likes and recommendations
-- **Heart** likes a song (red). **Double tap** adores it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.
+- **Heart** likes a song (red). **Hold** the heart to adore it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.
 - **Thumbs down** pushes a song to the bottom in every mood.
 - Ranking uses plays, likes, skips, artist, genre and recent listening. Skips count against a song only in that mood, after repeats.
 - Moods: Auto, Car, Chill, Workout, Focus. Auto reacts to what you skip and finish; it can’t know how you feel.

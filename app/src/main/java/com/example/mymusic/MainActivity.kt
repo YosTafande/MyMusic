@@ -60,6 +60,13 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
     }
 
+    /** The main action on a screen, filled with the accent colour. */
+    private fun main(view: TextView) = view.apply {
+        background = round(GREEN); setTextColor(textOn(GREEN)); typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun tint(alpha: Int) = Color.argb(alpha, Color.red(GREEN), Color.green(GREEN), Color.blue(GREEN))
+
     private fun cover(view: ImageView, url: String) {
         view.tag = url
         view.setBackgroundColor(CARD)
@@ -93,7 +100,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true
             setBackgroundColor(BG); setPadding(dp(12), 0, dp(12), 0)
         }
-        header = label("Home", 26f).apply { typeface = Typeface.DEFAULT_BOLD }
+        header = label("Home", 30f).apply { typeface = Typeface.DEFAULT_BOLD }
         root.addView(header)
         total = label("", 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, dp(8)) }
         root.addView(total)
@@ -108,11 +115,11 @@ class MainActivity : Activity() {
         }
         root.addView(searchBox)
         val chips = LinearLayout(this).apply { setPadding(0, dp(10), 0, dp(10)) }
-        chips.addView(chip("▶ Play all") {
+        chips.addView(main(chip("▶ Play all") {
             if (folders == null && shown.isNotEmpty()) play(0)
             else Toast.makeText(this, "Open a list of songs first", Toast.LENGTH_SHORT).show()
-        })
-        chips.addView(chip("All") { show(Library.songs(this)) })
+        }))
+        chips.addView(chip("All") { show(library()) })
         lateinit var mood: TextView
         mood = chip("Mood: ${Library.mood(this)}") {
             sheet("Mood", Library.moods) { i ->
@@ -122,7 +129,7 @@ class MainActivity : Activity() {
             }
         }
         chips.addView(mood)
-        chips.addView(chip("Liked songs") { show(Library.songs(this).filter { it.optInt("liked") == 1 }) })
+        chips.addView(chip("Liked songs") { show(library().filter { it.optInt("liked") == 1 }) })
         chips.addView(chip("Genres") { pickGenre() })
         chips.addView(chip("Sort") { sort() })
         chips.addView(chip("+ Add") { pick() })
@@ -131,9 +138,9 @@ class MainActivity : Activity() {
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
         playlistBar = LinearLayout(this).apply { setPadding(0, 0, 0, dp(10)) }
-        playlistBar.addView(chip("▶ Play") {
+        playlistBar.addView(main(chip("▶ Play") {
             if (shown.isEmpty()) openPlaylist?.let { addSongs(it) } else play(0)
-        })
+        }))
         playlistBar.addView(chip("🔀 Shuffle") {
             if (shown.isEmpty()) openPlaylist?.let { addSongs(it) } else playShuffled(shown)
         })
@@ -150,7 +157,7 @@ class MainActivity : Activity() {
         selectChips.addView(chip("✕ Cancel") { clearSelection() })
         selectBar = HorizontalScrollView(this).apply { addView(selectChips); visibility = View.GONE }
         root.addView(selectBar)
-        list = ListView(this).apply { divider = null; isFastScrollEnabled = true }
+        list = ListView(this).apply { divider = null }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val mini = LinearLayout(this).apply {
@@ -204,10 +211,11 @@ class MainActivity : Activity() {
             chipBar.visibility = if (tab == "Home") View.VISIBLE else View.GONE
             playlistBar.visibility = View.GONE
             searchBox.setText("")
-            if (tab == "Library") showPlaylists() else show(Library.songs(this))
+            if (tab == "Library") showPlaylists() else show(library())
             buttons.forEachIndexed { i, b ->
                 val color = if (tabs[i] == tab) GREEN else Color.GRAY
                 b.setTextColor(color)
+                b.background = if (tabs[i] == tab) round(tint(36)) else null
                 val picture = icon(tabs[i].lowercase(), color).apply { setBounds(0, 0, dp(22), dp(22)) }
                 b.setCompoundDrawables(null, picture, null, null)
             }
@@ -302,17 +310,99 @@ class MainActivity : Activity() {
         page.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
         val songs = Library.songs(this).associateBy { it.getString("uri") }
 
+        // dragging: the held row follows the finger and the others move out of its way
+        val upcoming = mutableListOf<Pair<View, Int>>()
+        var dragging: View? = null
+        var from = 0
+        var to = 0
+        var startY = 0f
+        var fingerY = 0f
+        var startScroll = 0
+        var redraw: () -> Unit = {}
+
+        fun follow() {
+            val view = dragging ?: return
+            val tall = view.height
+            if (tall == 0) return
+            val moved = (fingerY - startY + scroller.scrollY - startScroll)
+                .coerceIn((-from * tall).toFloat(), ((upcoming.size - 1 - from) * tall).toFloat())
+            view.translationY = moved
+            val target = (from + Math.round(moved / tall)).coerceIn(0, upcoming.size - 1)
+            if (target == to) return
+            to = target
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            upcoming.forEachIndexed { i, pair ->
+                if (pair.first !== view) {
+                    val shift = if (i > from && i <= to) -tall else if (i >= to && i < from) tall else 0
+                    pair.first.animate().translationY(shift.toFloat()).setDuration(120)
+                }
+            }
+        }
+
+        // scrolls the list while a row is held near the top or bottom
+        val autoScroll = object : Runnable {
+            override fun run() {
+                if (dragging == null) return
+                val corner = IntArray(2)
+                scroller.getLocationOnScreen(corner)
+                val step = if (fingerY < corner[1] + dp(72)) -dp(9)
+                    else if (fingerY > corner[1] + scroller.height - dp(72)) dp(9) else 0
+                if (step != 0) { scroller.scrollBy(0, step); follow() }
+                rows.postDelayed(this, 16)
+            }
+        }
+
+        fun lift(view: View) {
+            val at = upcoming.indexOfFirst { it.first === view }
+            if (at < 0 || dragging != null) return
+            dragging = view
+            from = at; to = at
+            startY = fingerY; startScroll = scroller.scrollY
+            view.parent.requestDisallowInterceptTouchEvent(true)
+            view.background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(14).toFloat() }
+            view.translationZ = dp(8).toFloat()
+            view.scaleX = 1.03f; view.scaleY = 1.03f
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            rows.post(autoScroll)
+        }
+
+        fun drop(keep: Boolean) {
+            if (dragging == null) return
+            dragging = null
+            rows.removeCallbacks(autoScroll)
+            val old = upcoming.getOrNull(from)?.second ?: return
+            val new = upcoming.getOrNull(to)?.second ?: return
+            val first = p.currentMediaItemIndex + 1
+            if (keep && old != new && old >= first && new >= first && maxOf(old, new) < p.mediaItemCount)
+                p.moveMediaItem(old, new)
+            rows.post { redraw() }
+        }
+
+        /** The handle lifts its row at once; the rest of the row lifts it after a long press. */
+        fun dragTouch(row: View, atOnce: Boolean) = View.OnTouchListener { _, e ->
+            fingerY = e.rawY
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { if (atOnce) lift(row); atOnce }
+                MotionEvent.ACTION_MOVE -> if (dragging === row) { follow(); true } else atOnce
+                MotionEvent.ACTION_UP -> if (dragging === row) { drop(true); true } else atOnce
+                MotionEvent.ACTION_CANCEL -> if (dragging === row) { drop(false); true } else atOnce
+                else -> atOnce || dragging === row
+            }
+        }
+
         fun draw() {
             rows.removeAllViews()
+            upcoming.clear()
             val current = p.currentMediaItemIndex
             for (at in current until p.mediaItemCount) {
                 if (at == current) rows.addView(label("Now playing", 13f, Color.GRAY))
-                if (at == current + 1) rows.addView(label("Next up", 13f, Color.GRAY).apply { setPadding(dp(8), dp(18), 0, dp(6)) })
+                if (at == current + 1) rows.addView(label("Next up  ·  hold and drag to reorder", 13f, Color.GRAY).apply {
+                    setPadding(dp(8), dp(18), 0, dp(6)) })
                 val song = songs[p.getMediaItemAt(at).mediaId] ?: continue
                 val row = LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), 0, dp(8))
                     if (at == current) background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(14).toFloat() }
-                    setOnClickListener { if (doubleTap("queue$at")) { p.seekTo(at, 0); p.play(); rows.post { draw() } } }
+                    setOnClickListener { p.seekTo(at, 0); p.play(); rows.post { draw() } }
                 }
                 val art = ImageView(this)
                 cover(art, song.optString("art"))
@@ -323,53 +413,30 @@ class MainActivity : Activity() {
                 words.addView(label(song.optString("artist"), 12f, Color.GRAY).apply {
                     maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(8), 0, 0, 0) })
                 row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
-                fun button(name: String, onTap: () -> Unit) = row.addView(ImageView(this).apply {
-                    setImageDrawable(icon(name, Color.LTGRAY)); setPadding(dp(9), dp(9), dp(9), dp(9))
-                    setOnClickListener { onTap(); rows.post { draw() } }
-                }, dp(34), dp(38))
                 if (at > current) {
-                    row.setOnLongClickListener {
-                        it.startDragAndDrop(android.content.ClipData.newPlainText("", ""), View.DragShadowBuilder(it), at, 0)
-                    }
-                    row.setOnDragListener { _, e ->
-                        if (e.action == DragEvent.ACTION_DROP) {
-                            p.moveMediaItem(e.localState as Int, at); rows.post { draw() }
-                        }
-                        true
-                    }
-                    var startY = 0f
-                    val handle = ImageView(this).apply {
-                        setImageDrawable(icon("drag", Color.GRAY)); setPadding(dp(7), dp(9), dp(7), dp(9))
-                    }
-                    handle.setOnTouchListener { _, e ->
-                        when (e.action) {
-                            MotionEvent.ACTION_DOWN -> { startY = e.rawY; scroller.requestDisallowInterceptTouchEvent(true); row.alpha = 0.6f }
-                            MotionEvent.ACTION_MOVE -> row.translationY = e.rawY - startY
-                            MotionEvent.ACTION_UP -> {
-                                val to = (at + Math.round(row.translationY / row.height))
-                                    .coerceIn(p.currentMediaItemIndex + 1, p.mediaItemCount - 1)
-                                p.moveMediaItem(at, to)
-                                rows.post { draw() }
-                            }
-                            MotionEvent.ACTION_CANCEL -> rows.post { draw() }
-                        }
-                        true
-                    }
-                    row.addView(handle, dp(34), dp(38))
-                    if (at > current + 1) button("up") { p.moveMediaItem(at, at - 1) }
-                    if (at < p.mediaItemCount - 1) button("down") { p.moveMediaItem(at, at + 1) }
-                    button("close") { p.removeMediaItem(at) }
+                    upcoming.add(row to at)
+                    row.setOnLongClickListener { lift(it); true }
+                    row.setOnTouchListener(dragTouch(row, false))
+                    row.addView(ImageView(this).apply {
+                        setImageDrawable(icon("close", Color.GRAY)); setPadding(dp(13), dp(13), dp(13), dp(13))
+                        setOnClickListener { p.removeMediaItem(at); rows.post { draw() } }
+                    }, dp(42), dp(48))
+                    row.addView(ImageView(this).apply {
+                        setImageDrawable(icon("drag", Color.LTGRAY)); setPadding(dp(13), dp(13), dp(13), dp(13))
+                        setOnTouchListener(dragTouch(row, true))
+                    }, dp(50), dp(50))
                 }
                 rows.addView(row, -1, -2)
             }
         }
+        redraw = { draw() }
 
         // keeps the list right when the song changes while the queue is open
         val watcher = object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = draw()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { if (dragging == null) draw() }
         }
         p.addListener(watcher)
-        dialog.setOnDismissListener { p.removeListener(watcher) }
+        dialog.setOnDismissListener { rows.removeCallbacks(autoScroll); p.removeListener(watcher) }
         dialog.setContentView(page)
         draw()
         dialog.window?.attributes?.windowAnimations = android.R.style.Animation_InputMethod
@@ -394,16 +461,25 @@ class MainActivity : Activity() {
         catch (_: Exception) { Toast.makeText(this, "Couldn't share this file", Toast.LENGTH_SHORT).show() }
     }
 
+    /** Every song, in the order you last chose. */
+    private fun library(): List<JSONObject> {
+        val songs = Library.songs(this)
+        return when (getSharedPreferences("library", 0).getInt("sort", 4)) {
+            0 -> songs.sortedBy { it.getString("title").lowercase() }
+            1 -> songs.sortedBy { it.optString("artist").lowercase() }
+            2 -> songs.reversed()
+            3 -> songs.sortedByDescending { it.optInt("plays") }
+            else -> songs
+        }
+    }
+
     private fun sort() {
-        sheet("Sort by", arrayOf("🔤   Title", "🎤   Artist", "🆕   Newest added", "🔥   Most played")) { i ->
-                val songs = Library.songs(this)
-                show(when (i) {
-                    0 -> songs.sortedBy { it.getString("title").lowercase() }
-                    1 -> songs.sortedBy { it.optString("artist").lowercase() }
-                    2 -> songs.reversed()
-                    else -> songs.sortedByDescending { it.optInt("plays") }
-                })
-            }
+        val names = listOf("🔤   Title", "🎤   Artist", "🆕   Newest added", "🔥   Most played", "🕰   Oldest added")
+        val now = getSharedPreferences("library", 0).getInt("sort", 4)
+        sheet("Sort by", names.mapIndexed { i, name -> if (i == now) "$name  ✓" else name }.toTypedArray()) { i ->
+            getSharedPreferences("library", 0).edit().putInt("sort", i).apply()
+            show(library())
+        }
     }
 
     private fun playNext(song: JSONObject) {
@@ -570,7 +646,7 @@ class MainActivity : Activity() {
         val inside = Library.playlist(this, name).map { it.getString("uri") }.toSet()
         val picked = inside.toMutableSet()
         val search = EditText(this).apply { hint = "Search your songs"; setSingleLine() }
-        val choices = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE; isFastScrollEnabled = true }
+        val choices = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
         var visible = all.toList()
         fun fill() {
             val words = search.text.toString().trim()
@@ -619,10 +695,13 @@ class MainActivity : Activity() {
             override fun getItem(i: Int) = i
             override fun getItemId(i: Int) = i.toLong()
             override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-                if (i == 0) return label("+ New playlist", 17f, GREEN).apply { setPadding(dp(8), dp(16), 0, dp(16)) }
+                fun boxed() = android.graphics.drawable.InsetDrawable(round(CARD), 0, dp(4), 0, dp(4))
+                if (i == 0) return label("+ New playlist", 17f, GREEN).apply {
+                    background = boxed(); setPadding(dp(16), dp(20), dp(16), dp(20)) }
                 val name = names[i - 1]
                 val count = Library.playlist(this@MainActivity, name).size
-                val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+                val row = LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL; background = boxed(); setPadding(dp(8), dp(14), dp(14), dp(14)) }
                 row.addView(label("$name\n" + if (count == 1) "1 song" else "$count songs", 16f),
                     LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(ImageView(this@MainActivity).apply {
@@ -679,7 +758,7 @@ class MainActivity : Activity() {
         val p = player ?: return
         if (p.mediaItemCount > 0) return
         val (uri, ms) = Library.lastSong(this)
-        val all = Library.songs(this)
+        val all = library()
         val at = all.indexOfFirst { it.getString("uri") == uri }
         if (at < 0) return
         queue = all
@@ -703,7 +782,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         kotlin.concurrent.thread { Library.retryMissing(applicationContext) }
-        syncFolders { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
+        syncFolders { if (folders == null && openPlaylist == null) show(library()) }
     }
 
 
@@ -737,7 +816,7 @@ class MainActivity : Activity() {
             override fun getItem(i: Int) = shown[i]
             override fun getItemId(i: Int) = i.toLong()
             override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-                val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+                val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), dp(8), 0, dp(8)) }
                 val art = ImageView(this@MainActivity)
                 cover(art, shown[i].optString("art"))
                 val words = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, 0, 0) }
@@ -749,7 +828,9 @@ class MainActivity : Activity() {
                 row.addView(art, dp(52), dp(52))
                 row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
                 val song = shown[i]
-                if (selected.isEmpty()) row.addView(label("⋮", 22f, Color.LTGRAY) { details(song) })
+                if (playing) row.background = round(tint(30))
+                if (selected.isEmpty()) row.addView(label("⋮", 24f, Color.LTGRAY) { details(song) }.apply {
+                    gravity = Gravity.CENTER }, dp(48), dp(52))
                 else {
                     val on = song.getString("uri") in selected
                     if (on) row.background = round(CARD)
@@ -887,13 +968,21 @@ class MainActivity : Activity() {
         }
         like = iconButton("heartline", 48, 11) {
             current()?.let {
-                if (doubleTap("heart")) {
-                    it.put("liked", 1).put("adored", 1)
-                    Toast.makeText(this, "Adored", Toast.LENGTH_SHORT).show()
-                } else it.put("liked", 1 - it.optInt("liked")).put("adored", 0)
+                it.put("liked", 1 - it.optInt("liked")).put("adored", 0)
                 Library.save(this, it.put("disliked", 0))
                 showLiked(it)
             }
+        }
+        like.setOnLongClickListener { v ->
+            current()?.let {
+                val adore = 1 - it.optInt("adored")
+                if (adore == 1) it.put("liked", 1)
+                Library.save(this, it.put("adored", adore).put("disliked", 0))
+                showLiked(it)
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                Toast.makeText(this, if (adore == 1) "Adored" else "No longer adored", Toast.LENGTH_SHORT).show()
+            }
+            true
         }
         lyrics = iconButton("lyrics", 48, 11) {
             val showing = scroller.visibility == View.VISIBLE
@@ -989,10 +1078,17 @@ class MainActivity : Activity() {
             page.setBackgroundColor(BG)
             tinted = ""
         }
+        var awake = false
         val tick = object : Runnable {
             override fun run() {
                 val song = current()
                 if (song == null) { dialog.dismiss(); return }
+                // only counts while this screen is visible, so the phone still sleeps in the background
+                if (awake != p.isPlaying) {
+                    awake = p.isPlaying
+                    if (awake) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
                 if (song.getString("uri") != songId) { songId = song.getString("uri"); load(song) }
                 val url = song.optString("art")
                 val bitmap = covers[url]
@@ -1129,13 +1225,13 @@ class MainActivity : Activity() {
         val picture = data?.data
         if (request in 4..6) {
             if (result == RESULT_OK && picture != null)
-                handleTool(request, picture) { if (folders == null && openPlaylist == null) show(Library.songs(this)) }
+                handleTool(request, picture) { if (folders == null && openPlaylist == null) show(library()) }
             return
         }
         if (request == 3 && result == RESULT_OK && picture != null) {
             if (!Library.setCover(this, coverFor, picture))
                 Toast.makeText(this, "Couldn't open that picture", Toast.LENGTH_SHORT).show()
-            if (folders == null) show(Library.songs(this).filter { s -> source.any { it.getString("uri") == s.getString("uri") } })
+            if (folders == null) show(library().filter { s -> source.any { it.getString("uri") == s.getString("uri") } })
             refresh()
         }
         if (request != 2 || result != RESULT_OK || data == null) return
@@ -1151,7 +1247,7 @@ class MainActivity : Activity() {
                 Library.match(song)
                 Library.keepArt(this, song, old)
                 Library.save(this, song)
-                runOnUiThread { show(Library.songs(this)) }
+                runOnUiThread { show(library()) }
                 Thread.sleep(3000) // stay within the iTunes rate limit
             }
         }
@@ -1249,7 +1345,7 @@ class MainActivity : Activity() {
                 for (k in listOf("album", "genre", "lyrics", "synced", "art")) song.remove(k)
                 Library.keepArt(this, song, old)
                 Library.save(this, song)
-                show(Library.songs(this))
+                show(library())
                 findLyrics(song)
             }.show()
     }
@@ -1266,7 +1362,7 @@ class MainActivity : Activity() {
                 Library.apply(song, found[i])
                 Library.keepArt(this, song, old)
                 Library.save(this, song)
-                runOnUiThread { show(Library.songs(this)); refresh() }
+                runOnUiThread { show(library()); refresh() }
             }
         }
     }
