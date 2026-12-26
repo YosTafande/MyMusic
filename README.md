@@ -17,7 +17,7 @@ An Android music player for the audio files already on your phone. It finds song
 
 ### Playback
 - Background playback with notification, lock screen and Bluetooth controls.
-- Swipe the mini player to change songs. Swipe a song right to play it next. Edit the queue by holding and dragging.
+- Swipe the mini player to change songs. Swipe a song right to play it next. Double tap a song to play it.
 - Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
 - The screen stays on while the player is open and playing.
 - Hold and drag to reorder the queue.
@@ -27,6 +27,12 @@ An Android music player for the audio files already on your phone. It finds song
 - **Select many songs:** hold one, tap others, then add them to a playlist or the queue.
 - **Lyrics card:** from a song's menu, pick up to 6 lines and share them as a picture.
 - **Skip silence:** Settings, then Sound.
+
+### Queue
+- **Your queue** plays first: songs added with Play next or Add to queue. Starting another list keeps them.
+- Then the rest of the list you started, then **Picked for you** (autoplay, can be switched off).
+- Hold and drag to reorder. The queue is remembered after you close the app.
+- Picks lean towards the artist and genre playing and what you usually finish after it.
 
 ### Likes and recommendations
 - **Heart** likes a song (red). **Hold** the heart to adore it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.

@@ -227,12 +227,9 @@ class MusicWidget : AppWidgetProvider() {
             try {
                 val p = future.get()
                 if (p.mediaItemCount == 0) {
-                    val all = Library.songs(app)
-                    val (uri, ms) = Library.lastSong(app)
-                    p.setMediaItems(all.map {
-                        MediaItem.Builder().setMediaId(it.getString("uri")).setMediaMetadata(MediaMetadata.Builder()
-                            .setTitle(it.getString("title")).setArtist(it.optString("artist")).build()).build()
-                    }, maxOf(0, all.indexOfFirst { it.getString("uri") == uri }), ms)
+                    val (items, at) = restoreQueue(app, Library.songs(app))
+                    p.setMediaItems(items, maxOf(0, at), Library.lastSong(app).second)
+                    p.repeatMode = repeatFor(app)
                     p.prepare()
                 }
                 when (action) {

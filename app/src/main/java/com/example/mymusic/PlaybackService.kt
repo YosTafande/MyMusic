@@ -61,6 +61,18 @@ class PlaybackService : MediaSessionService() {
                 handler.postDelayed(this, 200)
             }
         })
+        val tidy = Runnable {
+            if (running === player) {
+                topUp(this, player)
+                saveQueue(this, player)
+            }
+        }
+        player.addListener(object : Player.Listener {
+            private fun later() { handler.removeCallbacks(tidy); handler.post(tidy) }
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = later()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = later()
+            override fun onRepeatModeChanged(repeatMode: Int) = later()
+        })
         player.addListener(object : Player.Listener {
             private var skipsInRow = 0
             private val skipped = mutableSetOf<String>()
@@ -99,11 +111,12 @@ class PlaybackService : MediaSessionService() {
                 if (skipsInRow >= 3) Library.comfort(this@PlaybackService)?.let { song ->
                     val id = song.getString("uri")
                     android.os.Handler(player.applicationLooper).post {
-                        for (i in player.mediaItemCount - 1 downTo 0)
-                            if (i != player.currentMediaItemIndex && player.getMediaItemAt(i).mediaId == id) player.removeMediaItem(i)
-                        player.addMediaItem(player.currentMediaItemIndex + 1, MediaItem.Builder().setMediaId(id).setUri(id)
-                            .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(song.getString("title"))
-                                .setArtist(song.optString("artist")).build()).build())
+                        for (i in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1)
+                            if (player.getMediaItemAt(i).mediaId == id) player.removeMediaItem(i)
+                        // after anything you queued yourself
+                        val mine = player.upcoming().takeWhile { it.by() == "you" }.size
+                        if (player.currentMediaItem?.mediaId != id)
+                            player.addMediaItem(player.currentMediaItemIndex + 1 + mine, songItem(song, "auto"))
                     }
                 }
                 if (skipsInRow >= 3) skipsInRow = 0

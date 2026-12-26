@@ -513,7 +513,8 @@ object Library {
             val atThisHour = (it.optInt("plays_$hour") + 1.0) / (it.optInt("plays_$hour") + it.optInt("skips_$hour") + 2.0)
             it.getString("uri") to (1.5 * atThisHour + 4 * inMood + 1.5 * (artists[it.optString("artist")] ?: 0.5) +
                 1.5 * (genres[it.optString("genre")] ?: 0.5) + liked + unheard + fits +
-                sessionScore(it.optString("genre")).coerceIn(-3.0, 3.0) * 0.5 + Math.random() * 3)
+                sessionScore(it.optString("genre")).coerceIn(-3.0, 3.0) * 0.5 + minOf(it.optInt("queued"), 5) * 0.2 +
+                Math.random() * 3)
         }
         // the most recently heard 60% of the library rests, oldest of them coming back first
         val resting = all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }
@@ -545,6 +546,51 @@ object Library {
         return out
     }
 
+    /** Picks you removed from the queue; left alone until the app restarts. */
+    private val dropped = mutableSetOf<String>()
+
+    /** Taking a suggestion out of the queue says "not now". */
+    fun drop(c: Context, uri: String) {
+        dropped.add(uri)
+        val genre = songs(c).find { it.getString("uri") == uri }?.optString("genre") ?: ""
+        session.add(Triple(System.currentTimeMillis(), genre, -1))
+    }
+
+    /** Queueing a song yourself says you like it. */
+    @Synchronized fun wanted(c: Context, uris: List<String>) {
+        for (song in songs(c)) if (song.getString("uri") in uris) save(c, song.put("queued", song.optInt("queued") + 1))
+    }
+
+    private fun singers(song: JSONObject) = song.optString("artist").lowercase().split(",", "&", "،")
+        .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    /** What to play after `seed`: your general taste, pulled towards songs that go with it. */
+    fun picks(c: Context, seed: String, skip: Set<String>, count: Int): List<JSONObject> {
+        val ranked = recommended(c).filter { it.optInt("disliked") == 0 }
+        val now = songs(c).find { it.getString("uri") == seed }
+        val follows = after(c).optJSONObject(seed)
+        val scored = ranked.mapIndexed { place, song ->
+            var score = 4.0 * (ranked.size - place) / ranked.size
+            if (now != null) {
+                if (singers(song).any { it in singers(now) }) score += 1.5
+                val genre = now.optString("genre")
+                if (genre.isNotEmpty() && family(song.optString("genre")) == family(genre)) score += 2.0
+            }
+            // songs you've often finished right after this one
+            score += minOf(follows?.optInt(song.getString("uri")) ?: 0, 3)
+            song to score
+        }.filter { it.first.getString("uri") !in skip && it.first.getString("uri") !in dropped }
+            .sortedByDescending { it.second }.map { it.first }
+        // no more than two by the same artist at a time
+        val used = mutableMapOf<String, Int>()
+        return scored.filter {
+            val artist = it.optString("artist")
+            val times = (used[artist] ?: 0) + 1
+            used[artist] = times
+            artist.isEmpty() || times <= 2
+        }.take(count)
+    }
+
     private fun skippingALot() = session.takeLast(6).count { it.third < 0 } >= 3
 
     /** An adored song that hasn't played this sitting, offered when you keep skipping. */
@@ -567,17 +613,18 @@ object Library {
     }
 }
 
-/** Re-ranks the songs after the current one. The song playing is not touched. */
+/** Re-ranks the songs after the current one. Your own picks stay first, in your order. */
 /** Genres in `avoid` were just skipped, so they move down. */
 fun reorderUpcoming(c: Context, p: Player, avoid: Set<String> = emptySet()) {
-    val from = p.currentMediaItemIndex + 1
-    if (from >= p.mediaItemCount) return
+    val upcoming = p.upcoming()
+    if (upcoming.isEmpty()) return
     val ranked = Library.recommended(c)
     val order = ranked.map { it.getString("uri") }
     val genres = ranked.associate { it.getString("uri") to it.optString("genre") }
-    val upcoming = (from until p.mediaItemCount).map { p.getMediaItemAt(it) }.sortedBy {
+    fun sorted(part: String) = upcoming.filter { it.by() == part }.sortedBy {
         val genre = genres[it.mediaId] ?: ""
         order.indexOf(it.mediaId) + if (genre.isNotEmpty() && genre in avoid) order.size else 0
     }
-    p.replaceMediaItems(from, p.mediaItemCount, upcoming)
+    p.replaceMediaItems(p.currentMediaItemIndex + 1, p.mediaItemCount,
+        upcoming.filter { it.by() == "you" } + sorted("list") + sorted("auto"))
 }
