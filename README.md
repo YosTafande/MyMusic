@@ -11,11 +11,13 @@ An Android music player for the audio files already on your phone. It finds song
 - Add single MP4/M4A files or whole folders. Added folders are checked for new songs when you open the app.
 - Search by title, artist, album or lyrics, with sound-based matching between Arabic and English names.
 - Sort, genre filter, playlists, liked songs and song counts.
+- Play, shuffle, queue or rename a playlist by holding it. Search while adding songs to one.
+- Fast scroll bar and total playing time.
 - Deleting a song removes it from the app only. The audio file stays on your phone.
 
 ### Playback
 - Background playback with notification, lock screen and Bluetooth controls.
-- Swipe a song right to play it next. Edit the queue by dragging or using the arrows.
+- Swipe the mini player to change songs. Swipe a song right to play it next. Edit the queue by dragging or using the arrows.
 - Smart shuffle, repeat, playback speed, sleep timer (including “end of this song”), fading, equalizer and bass boost.
 - Waveform timeline, wave animation, resume where you left off, and a home screen widget.
 

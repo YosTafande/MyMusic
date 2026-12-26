@@ -25,26 +25,6 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.concurrent.thread
 
-
-private fun Activity.colors() {
-    // one tap sets both the accent and the background
-    val themes = arrayOf(
-        Triple("🟢   Green", "#1DB954", "#0B0B0F"),
-        Triple("🔵   Blue", "#29B6F6", "#0A192F"),
-        Triple("🟣   Purple", "#B388FF", "#171020"),
-        Triple("🌸   Pink", "#FF4081", "#2A0F1C"),
-        Triple("🔴   Red", "#F44336", "#1A0808"),
-        Triple("🟠   Orange", "#FF9800", "#1C1208"),
-        Triple("⚪   Black and white", "#FFFFFF", "#000000"))
-    sheet("Theme", themes.map { it.first }.toTypedArray()) { i ->
-        getSharedPreferences("library", 0).edit()
-            .putInt("accent", android.graphics.Color.parseColor(themes[i].second))
-            .putInt("bg", android.graphics.Color.parseColor(themes[i].third))
-            .apply()
-        recreate()
-    }
-}
-
 private fun store(c: Context) = c.getSharedPreferences("library", 0)
 
 object Sound {
@@ -114,7 +94,7 @@ fun Activity.toolsMenu() {
             2 -> sheet("Lyrics", arrayOf("🎯   Auto-adjust lyric timing: ${on(align)}")) { _ ->
                 store(this).edit().putBoolean("align", !align).apply()
             }
-            3 -> colors()
+            3 -> themeStudio()
             4 -> sheet("Backup", arrayOf("💾   Save a backup", "♻   Restore a backup")) { i ->
                 if (i == 0) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
                     .putExtra(Intent.EXTRA_TITLE, "mymusic-backup.json"), 5)
@@ -332,7 +312,7 @@ fun Activity.sheet(title: String, items: Array<String>, onPick: (Int) -> Unit) {
     val box = android.widget.LinearLayout(this).apply {
         orientation = android.widget.LinearLayout.VERTICAL; setPadding(px(16), px(16), px(16), px(20))
         background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(0xFF1C1C24.toInt()); cornerRadius = px(24).toFloat()
+            setColor(surface(this@sheet)); cornerRadius = px(24).toFloat()
         }
     }
     fun round(color: Int, radius: Int) = android.graphics.drawable.GradientDrawable().apply {
