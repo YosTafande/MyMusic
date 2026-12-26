@@ -25,9 +25,45 @@ object Library {
         prefs(c).edit().putString("songs", JSONArray(all).toString()).apply()
     }
 
+    /** Leaving early is a skip, hearing most of it is a play, anything between says little. */
+    fun judge(c: Context, uri: String, ms: Long): String {
+        val length = (songs(c).find { it.getString("uri") == uri }?.optInt("seconds") ?: 0) * 1000L
+        return when {
+            length == 0L -> if (ms < 30_000) "skips" else "plays"
+            ms < minOf(30_000L, length * 3 / 10) -> "skips"
+            ms >= length / 2 -> "plays"
+            else -> "partial"
+        }
+    }
+
+    private var lastFinished = ""
+    private fun hourKey() = "h" + java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) / 6
+    private fun after(c: Context) = JSONObject(prefs(c).getString("after", "{}")!!)
+
+    /** Remembers which song you finished after which. */
+    private fun learnOrder(c: Context, uri: String) {
+        if (lastFinished.isNotEmpty() && lastFinished != uri) {
+            val all = after(c)
+            val next = all.optJSONObject(lastFinished) ?: JSONObject()
+            all.put(lastFinished, next.put(uri, next.optInt(uri) + 1))
+            prefs(c).edit().putString("after", all.toString()).apply()
+        }
+        lastFinished = uri
+    }
+
     @Synchronized fun count(c: Context, uri: String, key: String) {
         val s = songs(c).find { it.getString("uri") == uri } ?: return
+        if (key == "partial") {
+            save(c, s.put("last", System.currentTimeMillis()))
+            return
+        }
+        val time = "${key}_${hourKey()}"
+        s.put(time, s.optInt(time) + 1)
         if (key == "plays") {
+            learnOrder(c, uri)
+            // finishing a song slowly forgives old skips
+            val old = "skips_${mood(c)}"
+            if (s.optInt(old) > 0) s.put(old, s.optInt(old) - 1)
             val log = JSONArray(prefs(c).getString("log", "[]"))
             val cutoff = System.currentTimeMillis() - 14 * 86_400_000L
             val kept = (0 until log.length()).map { log.getJSONObject(it) }.filter { it.getLong("t") > cutoff }
@@ -413,6 +449,7 @@ object Library {
         }
         val artists = finished("artist")
         val genres = finished("genre")
+        val hour = hourKey()
         val score = all.associate {
             val plays = it.optInt("plays_$mood")
             val skips = it.optInt("skips_$mood")
@@ -421,7 +458,9 @@ object Library {
             val liked = if (it.optInt("liked") == 1) (if (plays > 0) 1.2 else 0.5) else 0.0
             val unheard = if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0
             val fits = if (moodFits(mood, it.optString("genre"))) 1.0 else 0.0
-            it.getString("uri") to (4 * inMood + 1.5 * (artists[it.optString("artist")] ?: 0.5) +
+            // does it usually get finished at this time of day?
+            val atThisHour = (it.optInt("plays_$hour") + 1.0) / (it.optInt("plays_$hour") + it.optInt("skips_$hour") + 2.0)
+            it.getString("uri") to (1.5 * atThisHour + 4 * inMood + 1.5 * (artists[it.optString("artist")] ?: 0.5) +
                 1.5 * (genres[it.optString("genre")] ?: 0.5) + liked + unheard + fits +
                 sessionScore(it.optString("genre")).coerceIn(-3.0, 3.0) * 0.5 + Math.random() * 3)
         }
@@ -430,11 +469,11 @@ object Library {
             .take(all.size * 6 / 10).map { it.getString("uri") }.toSet()
         val (waiting, ready) = all.filter { it.optInt("disliked") == 0 }.partition { it.getString("uri") in resting }
         val ordered = ready.sortedByDescending { score[it.getString("uri")] } + waiting.sortedBy { it.optLong("last") }
-        return spread(ordered) + all.filter { it.optInt("disliked") == 1 }
+        return spread(ordered, after(c)) + all.filter { it.optInt("disliked") == 1 }
     }
 
     /** At most one adored song in every 8, and no artist twice within 3 songs, where possible. */
-    private fun spread(ranked: List<JSONObject>): List<JSONObject> {
+    private fun spread(ranked: List<JSONObject>, follows: JSONObject): List<JSONObject> {
         val left = ranked.toMutableList()
         val out = mutableListOf<JSONObject>()
         while (left.isNotEmpty()) {
@@ -443,7 +482,12 @@ object Library {
             fun adoreOk(s: JSONObject) = !adoredLately || s.optInt("adored") == 0
             // only look a little way ahead, so resting songs don't jump the line
             val near = left.take(25)
-            var i = near.indexOfFirst { adoreOk(it) && it.optString("artist") !in artists }
+            val fitting = near.filter { adoreOk(it) && it.optString("artist") !in artists }
+            // prefer a song you've tended to finish right after the previous one
+            val usual = out.lastOrNull()?.let { follows.optJSONObject(it.getString("uri")) }
+            val follower = usual?.let { u -> fitting.maxByOrNull { u.optInt(it.getString("uri")) }
+                ?.takeIf { u.optInt(it.getString("uri")) > 0 } }
+            var i = near.indexOf(follower ?: fitting.firstOrNull())
             if (i < 0) i = near.indexOfFirst(::adoreOk)
             out.add(left.removeAt(maxOf(i, 0)))
         }
