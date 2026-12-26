@@ -29,11 +29,46 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                androidx.media3.datasource.ResolvingDataSource.Factory(
+                    androidx.media3.datasource.DefaultDataSource.Factory(this)) { spec ->
+                    if (spec.uri.scheme == "mm") spec.withUri(resolveTrack(this, spec.uri)) else spec
+                }))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
             .build()
         running = player
+        // lost connection mid-song: retry once (uses the download), otherwise move on
+        // connection lost mid-stream: carry on from the downloaded copy if there is one
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val item = player.currentMediaItem ?: return
+                if (!item.mediaId.startsWith("http")) return
+                val copy = offlineCopy(this@PlaybackService, item.mediaId)
+                if (copy == null) {
+                    android.widget.Toast.makeText(this@PlaybackService, "Not available offline", android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val at = player.currentPosition
+                val index = player.currentMediaItemIndex
+                player.replaceMediaItem(index, item.buildUpon().setMediaId(copy).setUri(copy).build())
+                player.seekTo(index, at)
+                player.prepare()
+                player.play()
+            }
+        })
+        player.addListener(object : Player.Listener {
+            private var retried = ""
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val id = player.currentMediaItem?.mediaId ?: return
+                if (!id.startsWith("mm://")) return
+                if (retried != id) { retried = id; player.prepare(); return }
+                android.widget.Toast.makeText(this@PlaybackService, "Track unavailable. Is it downloaded?",
+                    android.widget.Toast.LENGTH_SHORT).show()
+                if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare() }
+            }
+        })
         val sessionId = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).generateAudioSessionId()
         player.audioSessionId = sessionId
         Sound.attach(this, sessionId)

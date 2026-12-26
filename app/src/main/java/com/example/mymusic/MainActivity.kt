@@ -119,7 +119,8 @@ class MainActivity : Activity() {
         chips.addView(chip("Genres") { pickGenre() })
         chips.addView(chip("Sort") { sort() })
         chips.addView(chip("+ Add") { pick() })
-        chips.addView(chip("Tools") { toolsMenu() })
+        chips.addView(chip("Online") { openOnline(player) })
+        chips.addView(chip("⚙ Settings") { toolsMenu() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
         list = ListView(this).apply { divider = null }
@@ -177,6 +178,9 @@ class MainActivity : Activity() {
             buttons.add(b)
             nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        nav.addView(label("Online", 14f, Color.GRAY) {
+            onlineScreen(::cover) { song -> open("Home"); shown = listOf(song); play(0) }
+        }.apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)) }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(nav)
         setContentView(root)
 
@@ -519,7 +523,9 @@ class MainActivity : Activity() {
                 val words = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, 0, 0) }
                 val playing = shown[i].getString("uri") == player?.currentMediaItem?.mediaId
                 words.addView(label(shown[i].getString("title"), 16f, if (playing) GREEN else Color.WHITE).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
-                words.addView(label(shown[i].optString("artist"), 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
+                val kind = if (!shown[i].getString("uri").startsWith("mm://")) ""
+                    else if (java.io.File(shown[i].optString("local")).isFile) "  ·  ✓ Downloaded" else "  ·  ☁ Stream"
+                words.addView(label(shown[i].optString("artist") + kind, 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
                 row.addView(art, dp(52), dp(52))
                 row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
                 val song = shown[i]
@@ -837,7 +843,13 @@ class MainActivity : Activity() {
         Toast.makeText(this, if (on) "Smart shuffle: ordered by your taste" else "Shuffle off", Toast.LENGTH_SHORT).show()
     }
 
-    private fun current() = Library.songs(this).find { it.getString("uri") == player?.currentMediaItem?.mediaId }
+    private fun current(): JSONObject? {
+        val playing = player?.currentMediaItem ?: return null
+        return Library.songs(this).find { it.getString("uri") == playing.mediaId } ?: JSONObject().put("uri", playing.mediaId)
+            .put("title", playing.mediaMetadata.title?.toString() ?: "Online")
+            .put("artist", "☁ " + (playing.mediaMetadata.artist?.toString() ?: ""))
+            .put("art", playing.mediaMetadata.artworkUri?.toString() ?: "")
+    }
 
     private fun pick() = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
