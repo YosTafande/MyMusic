@@ -101,11 +101,11 @@ class PlaybackService : MediaSessionService() {
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 val id = old.mediaItem?.mediaId ?: return
                 if (old.mediaItemIndex == new.mediaItemIndex) return
-                val skipped = reason == Player.DISCONTINUITY_REASON_SEEK && old.positionMs < 30000
-                skipsInRow = if (skipped) skipsInRow + 1 else 0
-                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) Library.count(this@PlaybackService, id, "plays")
-                else if (reason == Player.DISCONTINUITY_REASON_SEEK)
-                    Library.count(this@PlaybackService, id, if (old.positionMs < 30000) "skips" else "plays")
+                val automatic = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                if (!automatic && reason != Player.DISCONTINUITY_REASON_SEEK) return
+                val verdict = if (automatic) "plays" else Library.judge(this@PlaybackService, id, old.positionMs)
+                skipsInRow = if (verdict == "skips") skipsInRow + 1 else 0
+                Library.count(this@PlaybackService, id, verdict)
                 if (skipsInRow >= 3) Library.comfort(this@PlaybackService)?.let { song ->
                     val id = song.getString("uri")
                     android.os.Handler(player.applicationLooper).post {
