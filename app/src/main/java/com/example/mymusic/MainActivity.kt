@@ -256,6 +256,13 @@ class MainActivity : Activity() {
         }
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         top.addView(label("Queue", 26f).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(chip("Save") {
+            val uris = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.distinct()
+            newPlaylist { name ->
+                Library.savePlaylists(this, Library.playlists(this).put(name, org.json.JSONArray(uris)))
+                Toast.makeText(this, "Saved ${uris.size} songs to $name", Toast.LENGTH_SHORT).show()
+            }
+        })
         top.addView(chip("Done") { dialog.dismiss() })
         page.addView(top)
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1095,7 +1102,8 @@ class MainActivity : Activity() {
 
     private fun sleepTimer() {
         val minutes = intArrayOf(0, -1, 15, 30, 45, 60)
-        sheet("🌙   Stop music after", arrayOf("Off", "End of this song", "15 minutes", "30 minutes", "45 minutes", "1 hour")) { i ->
+        sheet("🌙   Stop music after", arrayOf("Off", "End of this song", "15 minutes", "30 minutes", "45 minutes", "1 hour", "Custom…")) { i ->
+            if (i == 6) customSleep() else {
                 PlaybackService.sleep(minutes[i])
                 Toast.makeText(this, when (i) {
                     0 -> "Sleep timer off"
@@ -1103,5 +1111,19 @@ class MainActivity : Activity() {
                     else -> "Stopping in ${minutes[i]} minutes"
                 }, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun customSleep() {
+        val input = EditText(this).apply { hint = "Minutes"; inputType = InputType.TYPE_CLASS_NUMBER }
+        AlertDialog.Builder(this).setTitle("Stop music after").setView(input)
+            .setPositiveButton("Start") { _, _ ->
+                val minutes = input.text.toString().toIntOrNull() ?: 0
+                if (minutes in 1..600) {
+                    PlaybackService.sleep(minutes)
+                    Toast.makeText(this, "Stopping in $minutes minutes", Toast.LENGTH_SHORT).show()
+                } else Toast.makeText(this, "Enter 1 to 600 minutes", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null).show()
     }
 }
