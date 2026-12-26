@@ -4,13 +4,18 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 
 /** Keeps music playing in the background with notification and lock screen controls. */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var likes: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     companion object {
         private val timer = android.os.Handler(android.os.Looper.getMainLooper())
@@ -122,15 +127,47 @@ class PlaybackService : MediaSessionService() {
                 if (skipsInRow >= 3) skipsInRow = 0
             }
         })
+        val like = SessionCommand("mymusic.like", android.os.Bundle.EMPTY)
+        fun heart() {
+            val liked = player.currentMediaItem?.mediaId?.let { Library.song(this, it) }?.optInt("liked") == 1
+            session?.setCustomLayout(listOf(CommandButton.Builder(
+                if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+                .setDisplayName(if (liked) "Unlike" else "Like").setSessionCommand(like).build()))
+        }
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+            override fun onConnect(s: MediaSession, c: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+                MediaSession.ConnectionResult.AcceptedResultBuilder(s).setAvailableSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(like).build()).build()
+
+            override fun onCustomCommand(s: MediaSession, c: MediaSession.ControllerInfo, command: SessionCommand,
+                                         args: android.os.Bundle): ListenableFuture<SessionResult> {
+                val id = player.currentMediaItem?.mediaId
+                if (command.customAction == like.customAction && id != null) Library.song(this@PlaybackService, id)?.let {
+                    Library.save(this@PlaybackService,
+                        it.put("liked", 1 - it.optInt("liked")).put("adored", 0).put("disliked", 0))
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+
             override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>) =
                 Futures.immediateFuture(items.map { it.buildUpon().setUri(it.mediaId).build() }.toMutableList())
         }).build()
+        // keeps the heart right after a new song, or a like made inside the app
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = heart()
+        })
+        val watcher = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "songs") handler.post { if (running === player) heart() }
+        }
+        likes = watcher
+        getSharedPreferences("library", 0).registerOnSharedPreferenceChangeListener(watcher)
+        heart()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
+        likes?.let { getSharedPreferences("library", 0).unregisterOnSharedPreferenceChangeListener(it) }
         session?.run { player.release(); release() }
         session = null
         running = null

@@ -13,10 +13,27 @@ import java.net.URL
 object Library {
     private fun prefs(c: Context) = c.getSharedPreferences("library", 0)
 
-    @Synchronized fun songs(c: Context): MutableList<JSONObject> {
-        val a = JSONArray(prefs(c).getString("songs", "[]"))
-        return MutableList(a.length()) { a.getJSONObject(it) }
+    private var rawSongs: String? = null
+    private var parsed = listOf<JSONObject>()
+
+    /** Reading the saved text is the slow part, so it is only done again after a change. */
+    @Synchronized private fun stored(c: Context): List<JSONObject> {
+        val raw = prefs(c).getString("songs", "[]")!!
+        if (raw !== rawSongs) {
+            val a = JSONArray(raw)
+            parsed = List(a.length()) { a.getJSONObject(it) }
+            rawSongs = raw
+        }
+        return parsed
     }
+
+    // callers change what they're given, so they get copies
+    private fun copy(o: JSONObject) = JSONObject(o, o.keys().asSequence().toList().toTypedArray())
+
+    @Synchronized fun songs(c: Context): MutableList<JSONObject> = stored(c).mapTo(mutableListOf()) { copy(it) }
+
+    @Synchronized fun song(c: Context, uri: String): JSONObject? =
+        stored(c).find { it.getString("uri") == uri }?.let { copy(it) }
 
     @Synchronized fun save(c: Context, song: JSONObject) {
         val all = songs(c)
@@ -545,6 +562,8 @@ object Library {
         }
         return out
     }
+
+    fun undrop(uri: String) { dropped.remove(uri) }
 
     /** Picks you removed from the queue; left alone until the app restarts. */
     private val dropped = mutableSetOf<String>()

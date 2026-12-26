@@ -15,7 +15,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import org.json.JSONObject
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 private var BG = Color.parseColor("#0B0B0F")
@@ -28,7 +27,11 @@ class MainActivity : Activity() {
     private var shown = listOf<JSONObject>()
     private var filter = ""
     private var coverFor = ""
-    private val covers = ConcurrentHashMap<String, Bitmap>()
+    private val covers = object : android.util.LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val loader = java.util.concurrent.Executors.newFixedThreadPool(3)
+    private lateinit var jump: TextView
     private val ticker = Handler(Looper.getMainLooper())
     private lateinit var list: ListView
     private lateinit var header: TextView
@@ -77,13 +80,31 @@ class MainActivity : Activity() {
         val ready = covers[url]
         if (ready != null) view.setImageBitmap(ready) else view.setImageDrawable(icon("note", Color.GRAY))
         if (url.isEmpty() || covers[url] != null) return
-        thread {
+        loader.execute {
+            // scrolled away before its turn: don't bother
+            if (view.tag != url && view !== miniArt) return@execute
             try {
-                val bitmap = URL(url).openStream().use(BitmapFactory::decodeStream)
-                covers[url] = bitmap
+                val bitmap = covers[url] ?: smallCover(url) ?: return@execute
+                covers.put(url, bitmap)
                 runOnUiThread { if (view.tag == url) view.setImageBitmap(bitmap) }
             } catch (_: Exception) { }
         }
+    }
+
+    /** Decodes a cover no bigger than the screen needs. */
+    private fun smallCover(url: String): Bitmap? {
+        val bytes = URL(url).openStream().use { it.readBytes() }
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+        var step = 1
+        while (maxOf(size.outWidth, size.outHeight) / (step * 2) >= 700) step *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = step })
+    }
+
+    override fun onDestroy() {
+        hideUndo()
+        loader.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onCreate(state: Bundle?) {
@@ -103,7 +124,14 @@ class MainActivity : Activity() {
         header = label("Home", 30f).apply { typeface = Typeface.DEFAULT_BOLD }
         root.addView(header)
         total = label("", 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, dp(8)) }
-        root.addView(total)
+        val totalRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        totalRow.addView(total, LinearLayout.LayoutParams(0, -2, 1f))
+        jump = label("◎ Go to playing", 13f, GREEN) {
+            val at = shown.indexOfFirst { it.getString("uri") == player?.currentMediaItem?.mediaId }
+            if (at >= 0) list.setSelectionFromTop(at, list.height / 3)
+        }.apply { setPadding(dp(8), 0, dp(8), dp(8)); visibility = View.GONE }
+        totalRow.addView(jump)
+        root.addView(totalRow)
         val searchBox = EditText(this).apply {
             hint = "Search songs, artists or lyrics"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
             background = round(CARD); setPadding(dp(16), dp(10), dp(16), dp(10))
@@ -132,7 +160,11 @@ class MainActivity : Activity() {
         chips.addView(chip("Liked songs") { show(library().filter { it.optInt("liked") == 1 }) })
         chips.addView(chip("Genres") { pickGenre() })
         chips.addView(chip("Sort") { sort() })
-        chips.addView(chip("+ Add") { pick() })
+        chips.addView(chip("+ Add music") {
+            sheet("Add music", arrayOf("🎵   Choose songs", "📁   Add a whole folder")) { i ->
+                if (i == 0) pick() else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
+            }
+        })
         chips.addView(chip("Mixes") { mixes() })
         chips.addView(chip("⚙ Settings") { toolsMenu() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
@@ -211,11 +243,12 @@ class MainActivity : Activity() {
             chipBar.visibility = if (tab == "Home") View.VISIBLE else View.GONE
             playlistBar.visibility = View.GONE
             searchBox.setText("")
+            list.alpha = 0f
+            list.animate().alpha(1f).setDuration(180)
             if (tab == "Library") showPlaylists() else show(library())
             buttons.forEachIndexed { i, b ->
                 val color = if (tabs[i] == tab) GREEN else Color.GRAY
                 b.setTextColor(color)
-                b.background = if (tabs[i] == tab) round(tint(36)) else null
                 val picture = icon(tabs[i].lowercase(), color).apply { setBounds(0, 0, dp(22), dp(22)) }
                 b.setCompoundDrawables(null, picture, null, null)
             }
@@ -424,9 +457,18 @@ class MainActivity : Activity() {
                         else -> "Next from $source"
                     }, 15f, GREEN), LinearLayout.LayoutParams(0, -2, 1f))
                     if (part == "you") heading.addView(label("Clear", 14f, Color.LTGRAY) {
+                        val gone = mutableListOf<Pair<Int, MediaItem>>()
                         for (i in p.mediaItemCount - 1 downTo p.currentMediaItemIndex + 1)
-                            if (p.getMediaItemAt(i).by() == "you") p.removeMediaItem(i)
+                            if (p.getMediaItemAt(i).by() == "you") {
+                                gone.add((i - p.currentMediaItemIndex) to p.getMediaItemAt(i))
+                                p.removeMediaItem(i)
+                            }
                         rows.post { redraw() }
+                        undo(rows, "Cleared your queue") {
+                            for ((offset, item) in gone.reversed())
+                                p.addMediaItem(minOf(p.currentMediaItemIndex + offset, p.mediaItemCount), item)
+                            redraw()
+                        }
                     })
                     rows.addView(heading, -1, -2)
                 }
@@ -452,8 +494,15 @@ class MainActivity : Activity() {
                     row.addView(ImageView(this).apply {
                         setImageDrawable(icon("close", Color.GRAY)); setPadding(dp(13), dp(13), dp(13), dp(13))
                         setOnClickListener {
-                            if (p.getMediaItemAt(at).by() == "auto") Library.drop(this@MainActivity, song.getString("uri"))
+                            val item = p.getMediaItemAt(at)
+                            val offset = at - p.currentMediaItemIndex
+                            if (item.by() == "auto") Library.drop(this@MainActivity, song.getString("uri"))
                             p.removeMediaItem(at); rows.post { draw() }
+                            undo(rows, "Removed from queue") {
+                                Library.undrop(item.mediaId)
+                                p.addMediaItem(minOf(p.currentMediaItemIndex + offset, p.mediaItemCount), item)
+                                redraw()
+                            }
                         }
                     }, dp(42), dp(48))
                     row.addView(ImageView(this).apply {
@@ -472,7 +521,7 @@ class MainActivity : Activity() {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) { if (dragging == null) rows.post { draw() } }
         }
         p.addListener(watcher)
-        dialog.setOnDismissListener { rows.removeCallbacks(autoScroll); p.removeListener(watcher) }
+        dialog.setOnDismissListener { hideUndo(); rows.removeCallbacks(autoScroll); p.removeListener(watcher) }
         dialog.setContentView(page)
         draw()
         dialog.window?.attributes?.windowAnimations = android.R.style.Animation_InputMethod
@@ -586,8 +635,13 @@ class MainActivity : Activity() {
                 3 -> renamePlaylist(name)
                 else -> AlertDialog.Builder(this).setTitle("Delete $name?").setNegativeButton("Cancel", null)
                     .setPositiveButton("Delete") { _, _ ->
+                        val before = Library.playlists(this).getJSONArray(name)
                         Library.savePlaylists(this, Library.playlists(this).apply { remove(name) })
                         showPlaylists()
+                        undo(list, "Deleted $name") {
+                            Library.savePlaylists(this, Library.playlists(this).put(name, before))
+                            if (folders != null) showPlaylists()
+                        }
                     }.show()
             }
         }
@@ -655,9 +709,14 @@ class MainActivity : Activity() {
     private fun removeSelected() {
         val name = openPlaylist ?: return
         val kept = Library.playlist(this, name).map { it.getString("uri") }.filter { it !in selected }
+        val before = Library.playlists(this).getJSONArray(name)
         Library.savePlaylists(this, Library.playlists(this).put(name, org.json.JSONArray(kept)))
         clearSelection()
         show(Library.playlist(this, name))
+        undo(list, "Removed from $name") {
+            Library.savePlaylists(this, Library.playlists(this).put(name, before))
+            if (openPlaylist == name) show(Library.playlist(this, name))
+        }
     }
 
     /** Back leaves song selection before it leaves the app. */
@@ -727,6 +786,7 @@ class MainActivity : Activity() {
         shown = emptyList()
         val names = Library.playlists(this).keys().asSequence().toList()
         folders = names
+        showJump()
         list.adapter = object : BaseAdapter() {
             override fun getCount() = names.size + 1
             override fun getItem(i: Int) = i
@@ -819,6 +879,7 @@ class MainActivity : Activity() {
         super.onResume()
         kotlin.concurrent.thread { Library.retryMissing(applicationContext) }
         syncFolders { if (folders == null && openPlaylist == null) show(library()) }
+        autoBackup()
     }
 
 
@@ -829,8 +890,16 @@ class MainActivity : Activity() {
         miniText.text = song?.let { "${it.getString("title")}\n${it.optString("artist")}" } ?: "Nothing playing"
         miniPlay.setImageDrawable(icon(if (player?.isPlaying == true) "pause" else "play"))
         (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
+        showJump()
         cover(miniArt, song?.optString("art") ?: "")
     }
+
+    private fun showJump() {
+        val id = player?.currentMediaItem?.mediaId
+        jump.visibility = if (folders == null && shown.any { it.getString("uri") == id }) View.VISIBLE else View.GONE
+    }
+
+    private class SongRow(val art: ImageView, val title: TextView, val artist: TextView, val end: TextView)
 
     private fun show(songs: List<JSONObject>) {
         folders = null
@@ -852,30 +921,49 @@ class MainActivity : Activity() {
             override fun getItem(i: Int) = shown[i]
             override fun getItemId(i: Int) = i.toLong()
             override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-                val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), dp(8), 0, dp(8)) }
-                val art = ImageView(this@MainActivity)
-                cover(art, shown[i].optString("art"))
-                val words = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, 0, 0) }
-                val playing = shown[i].getString("uri") == player?.currentMediaItem?.mediaId
-                words.addView(label(shown[i].getString("title"), 16f, if (playing) GREEN else Color.WHITE).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
-                val kind = if (!shown[i].getString("uri").startsWith("mm://")) ""
-                    else if (java.io.File(shown[i].optString("local")).isFile) "  ·  ✓ Downloaded" else "  ·  ☁ Stream"
-                words.addView(label(shown[i].optString("artist") + kind, 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1 })
-                row.addView(art, dp(52), dp(52))
-                row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+                // rows that scroll off are filled again instead of being rebuilt
+                val row = (old as? LinearLayout)?.takeIf { it.tag is SongRow } ?: songRow()
+                val views = row.tag as SongRow
                 val song = shown[i]
-                if (playing) row.background = round(tint(30))
-                if (selected.isEmpty()) row.addView(label("⋮", 24f, Color.LTGRAY) { details(song) }.apply {
-                    gravity = Gravity.CENTER }, dp(48), dp(52))
-                else {
-                    val on = song.getString("uri") in selected
-                    if (on) row.background = round(CARD)
-                    row.addView(label(if (on) "✓" else "○", 22f, if (on) GREEN else Color.GRAY))
+                val uri = song.getString("uri")
+                val playing = uri == player?.currentMediaItem?.mediaId
+                val picked = uri in selected
+                row.translationX = 0f
+                row.background = if (picked) round(CARD) else if (playing) round(tint(30)) else null
+                cover(views.art, song.optString("art"))
+                views.title.text = song.getString("title")
+                views.title.setTextColor(if (playing) GREEN else Color.WHITE)
+                views.artist.text = song.optString("artist")
+                if (selected.isEmpty()) {
+                    views.end.text = "⋮"; views.end.setTextColor(Color.LTGRAY)
+                    views.end.setOnClickListener { details(song) }
+                } else {
+                    views.end.text = if (picked) "✓" else "○"
+                    views.end.setTextColor(if (picked) GREEN else Color.GRAY)
+                    views.end.setOnClickListener(null)
+                    views.end.isClickable = false
                 }
                 return row
             }
         }
         scroll?.let { list.onRestoreInstanceState(it) }
+        showJump()
+    }
+
+    private fun songRow(): LinearLayout {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), dp(8), 0, dp(8)) }
+        val art = ImageView(this)
+        val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), 0, 0, 0) }
+        val title = label("", 16f).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        val artist = label("", 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        words.addView(title)
+        words.addView(artist)
+        val end = label("", 24f).apply { gravity = Gravity.CENTER }
+        row.addView(art, dp(52), dp(52))
+        row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(end, dp(48), dp(52))
+        row.tag = SongRow(art, title, artist, end)
+        return row
     }
 
     /** Player icons drawn on a 24x24 grid, so no image files are needed. */
@@ -1115,11 +1203,17 @@ class MainActivity : Activity() {
             tinted = ""
         }
         var awake = false
+        var size = 1f
         val tick = object : Runnable {
             override fun run() {
                 val song = current()
                 if (song == null) { dialog.dismiss(); return }
                 // only counts while this screen is visible, so the phone still sleeps in the background
+                val wanted = if (p.isPlaying) 1f else 0.86f
+                if (size != wanted) {
+                    size = wanted
+                    art.animate().scaleX(wanted).scaleY(wanted).setDuration(260)
+                }
                 if (awake != p.isPlaying) {
                     awake = p.isPlaying
                     if (awake) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1242,7 +1336,7 @@ class MainActivity : Activity() {
 
     private fun current(): JSONObject? {
         val playing = player?.currentMediaItem ?: return null
-        return Library.songs(this).find { it.getString("uri") == playing.mediaId } ?: JSONObject().put("uri", playing.mediaId)
+        return Library.song(this, playing.mediaId) ?: JSONObject().put("uri", playing.mediaId)
             .put("title", playing.mediaMetadata.title?.toString() ?: "Unknown song")
             .put("artist", playing.mediaMetadata.artist?.toString() ?: "")
             .put("art", playing.mediaMetadata.artworkUri?.toString() ?: "")
@@ -1258,7 +1352,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
         val picture = data?.data
-        if (request in 4..6) {
+        if (request in 4..7) {
             if (result == RESULT_OK && picture != null)
                 handleTool(request, picture) { if (folders == null && openPlaylist == null) show(library()) }
             return

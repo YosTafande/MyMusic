@@ -34,6 +34,11 @@ An Android music player for the audio files already on your phone. It finds song
 - Hold and drag to reorder. The queue is remembered after you close the app.
 - Picks lean towards the artist and genre playing and what you usually finish after it.
 
+### Handy
+- One **+ Add music** button for single songs or a whole folder.
+- Like from the notification, **Undo** after removing, and **Go to playing** in song lists.
+- Optional weekly automatic backup (Settings, then Backup).
+
 ### Likes and recommendations
 - **Heart** likes a song (red). **Hold** the heart to adore it (purple): it isn’t repeated by ranking for a few hours, and may return when you keep skipping.
 - **Thumbs down** pushes a song to the bottom in every mood.

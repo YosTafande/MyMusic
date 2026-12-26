@@ -79,15 +79,11 @@ fun Activity.toolsMenu() {
     val align = store(this).getBoolean("align", true)
     val skip = store(this).getBoolean("skipSilence", false)
     fun on(value: Boolean) = if (value) "On" else "Off"
-    cards("Settings", listOf("🎵|Music|Folders and genres", "🔊|Sound|Equalizer and fading",
+    cards("Settings", listOf("🎵|Music|Genres and YouTube", "🔊|Sound|Equalizer and fading",
         "📝|Lyrics|Timing", "🎨|Appearance|Your colours", "💾|Backup|Save or restore", "📊|Stats|Your week in music")) { section ->
         when (section) {
-            0 -> sheet("Music library", arrayOf("📁   Add a music folder", "🏷   Fill in missing genres", "▶   Open YouTube Music")) { i ->
-                when (i) {
-                    0 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4)
-                    1 -> updateGenres()
-                    else -> openYouTubeMusic("")
-                }
+            0 -> sheet("Music library", arrayOf("🏷   Fill in missing genres", "▶   Open YouTube Music")) { i ->
+                if (i == 0) updateGenres() else openYouTubeMusic("")
             }
             1 -> sheet("Sound", arrayOf("🎚   Equalizer and bass", "🌊   Fade between songs: ${on(fade)}",
                 "⏩   Skip silence: ${on(skip)}")) { i ->
@@ -101,8 +97,16 @@ fun Activity.toolsMenu() {
                 store(this).edit().putBoolean("align", !align).apply()
             }
             3 -> themeStudio()
-            4 -> sheet("Backup", arrayOf("💾   Save a backup", "♻   Restore a backup")) { i ->
-                if (i == 0) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+            4 -> sheet("Backup", arrayOf("💾   Save a backup", "♻   Restore a backup",
+                "🔁   Weekly automatic backup: ${on(store(this).contains("backupFolder"))}")) { i ->
+                if (i == 2) {
+                    if (store(this).contains("backupFolder"))
+                        store(this).edit().remove("backupFolder").remove("backupFile").remove("backupAt").apply()
+                    else {
+                        Toast.makeText(this, "Choose a folder to keep the backup in", Toast.LENGTH_LONG).show()
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 7)
+                    }
+                } else if (i == 0) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
                     .putExtra(Intent.EXTRA_TITLE, "mymusic-backup.json"), 5)
                 else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 6)
             }
@@ -151,6 +155,40 @@ private fun Context.audioIn(tree: Uri, id: String): List<Uri> {
     return found
 }
 
+private fun Activity.writeBackup(target: Uri) {
+    val songs = JSONArray()
+    for (s in Library.songs(this)) {
+        s.put("file", fileName(Uri.parse(s.getString("uri"))))
+        val art = s.optString("art")
+        if (art.startsWith("file:")) File(Uri.parse(art).path!!).takeIf { it.exists() }
+            ?.let { s.put("cover", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
+        songs.put(s)
+    }
+    val all = JSONObject().put("songs", songs).put("playlists", Library.playlists(this))
+        .put("log", store(this).getString("log", "[]"))
+    contentResolver.openOutputStream(target, "wt")!!.use { it.write(all.toString().toByteArray()) }
+}
+
+/** Rewrites the backup file in your chosen folder once a week. */
+fun Activity.autoBackup() {
+    val saved = store(this)
+    val folder = saved.getString("backupFolder", null) ?: return
+    if (System.currentTimeMillis() - saved.getLong("backupAt", 0) < 7 * 86_400_000L) return
+    thread {
+        try {
+            val tree = Uri.parse(folder)
+            fun fresh() = DocumentsContract.createDocument(contentResolver,
+                DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)),
+                "application/json", "mymusic-auto-backup.json")!!
+            var file = saved.getString("backupFile", null)?.let { Uri.parse(it) } ?: fresh()
+            try { writeBackup(file) } catch (_: Exception) { file = fresh(); writeBackup(file) }
+            saved.edit().putString("backupFile", file.toString()).putLong("backupAt", System.currentTimeMillis()).apply()
+        } catch (e: Exception) {
+            android.util.Log.w("Backup", "automatic backup failed", e)
+        }
+    }
+}
+
 /** Handles the folder, backup and restore pickers. */
 fun Activity.handleTool(request: Int, data: Uri, changed: () -> Unit) {
     fun say(text: String) = runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); changed() }
@@ -165,18 +203,14 @@ fun Activity.handleTool(request: Int, data: Uri, changed: () -> Unit) {
                     say("Folder added")
                 }
                 5 -> {
-                    val songs = JSONArray()
-                    for (s in Library.songs(this)) {
-                        s.put("file", fileName(Uri.parse(s.getString("uri"))))
-                        val art = s.optString("art")
-                        if (art.startsWith("file:")) File(Uri.parse(art).path!!).takeIf { it.exists() }
-                            ?.let { s.put("cover", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
-                        songs.put(s)
-                    }
-                    val all = JSONObject().put("songs", songs).put("playlists", Library.playlists(this))
-                        .put("log", store(this).getString("log", "[]"))
-                    contentResolver.openOutputStream(data, "wt")!!.use { it.write(all.toString().toByteArray()) }
+                    writeBackup(data)
                     say("Backup saved")
+                }
+                7 -> {
+                    contentResolver.takePersistableUriPermission(data, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    store(this).edit().putString("backupFolder", data.toString()).remove("backupFile").remove("backupAt").apply()
+                    autoBackup()
+                    say("Automatic backup is on")
                 }
                 6 -> {
                     val all = JSONObject(contentResolver.openInputStream(data)!!.use { it.readBytes().decodeToString() })
@@ -269,7 +303,8 @@ private val importing = Any()
 private fun Activity.importNew(files: List<Uri>, changed: () -> Unit) = synchronized(importing) {
     val songs = Library.songs(this)
     val uris = songs.map { it.getString("uri") }.toSet()
-    val names = songs.map { fileName(Uri.parse(it.getString("uri"))) }.toSet()
+    // asking for every file name is slow, so only when there is something new
+    val names by lazy { songs.map { fileName(Uri.parse(it.getString("uri"))) }.toSet() }
     for (uri in files) {
         if (uri.toString() in uris || fileName(uri) in names) continue
         val song = Library.read(this, uri)
@@ -289,7 +324,7 @@ fun Activity.syncFolders(changed: () -> Unit) {
     if (syncing) return
     syncing = true
     thread {
-        for (folder in contentResolver.persistedUriPermissions.map { it.uri }) {
+        for (folder in contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri }) {
             if (!DocumentsContract.isTreeUri(folder)) continue
             try {
                 val removed = Library.removed(this)
