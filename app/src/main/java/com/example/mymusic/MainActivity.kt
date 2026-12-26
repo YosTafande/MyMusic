@@ -36,6 +36,10 @@ class MainActivity : Activity() {
     private var folders: List<String>? = null
     private var openPlaylist: String? = null
     private lateinit var playlistBar: LinearLayout
+    private lateinit var selectBar: View
+    private lateinit var selectCount: TextView
+    private lateinit var removeChip: TextView
+    private val selected = linkedSetOf<String>()
     private lateinit var miniArt: ImageView
     private lateinit var miniText: TextView
     private lateinit var miniPlay: ImageView
@@ -135,6 +139,17 @@ class MainActivity : Activity() {
         })
         playlistBar.addView(chip("+ Add songs") { openPlaylist?.let { addSongs(it) } })
         root.addView(HorizontalScrollView(this).apply { addView(playlistBar) })
+        val selectChips = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(10)) }
+        selectCount = label("", 15f, GREEN).apply { setPadding(dp(8), 0, dp(12), 0) }
+        removeChip = chip("Remove from playlist") { removeSelected() }
+        selectChips.addView(selectCount)
+        selectChips.addView(chip("+ Playlist") { selectedToPlaylist() })
+        selectChips.addView(chip("+ Queue") { selectedToQueue() })
+        selectChips.addView(chip("Select all") { selected.addAll(shown.map { it.getString("uri") }); updateSelection() })
+        selectChips.addView(removeChip)
+        selectChips.addView(chip("✕ Cancel") { clearSelection() })
+        selectBar = HorizontalScrollView(this).apply { addView(selectChips); visibility = View.GONE }
+        root.addView(selectBar)
         list = ListView(this).apply { divider = null; isFastScrollEnabled = true }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -184,6 +199,7 @@ class MainActivity : Activity() {
             header.text = if (tab != "Home") tab else if (hour in 5..11) "Good morning"
                 else if (hour in 12..17) "Good afternoon" else "Good evening"
             openPlaylist = null
+            clearSelection()
             searchBox.visibility = if (tab == "Search") View.VISIBLE else View.GONE
             chipBar.visibility = if (tab == "Home") View.VISIBLE else View.GONE
             playlistBar.visibility = View.GONE
@@ -218,7 +234,7 @@ class MainActivity : Activity() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.x - downX
-                    if (swiped == null && folders == null && index >= 0 && dx > dp(24) && dx > 2 * Math.abs(e.y - downY)) {
+                    if (swiped == null && selected.isEmpty() && folders == null && index >= 0 && dx > dp(24) && dx > 2 * Math.abs(e.y - downY)) {
                         swiped = list.getChildAt(index - list.firstVisiblePosition)
                         // stop the list treating this as a tap, hold or scroll
                         val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
@@ -239,14 +255,14 @@ class MainActivity : Activity() {
         }
         list.setOnItemClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) play(i) else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
+            if (names == null) { if (selected.isEmpty()) play(i) else pickSong(i) } else if (i == 0) newPlaylist { openList(it); addSongs(it) } else {
                 openList(names[i - 1])
                 if (shown.isEmpty()) addSongs(names[i - 1])
             }
         }
         list.setOnItemLongClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) details(shown[i]) else if (i > 0) playlistMenu(names[i - 1])
+            if (names == null) pickSong(i) else if (i > 0) playlistMenu(names[i - 1])
             true
         }
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
@@ -478,7 +494,67 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun pickSong(i: Int) {
+        val uri = shown.getOrNull(i)?.getString("uri") ?: return
+        if (!selected.remove(uri)) selected.add(uri)
+        updateSelection()
+    }
+
+    private fun updateSelection() {
+        selectBar.visibility = if (selected.isEmpty()) View.GONE else View.VISIBLE
+        selectCount.text = "${selected.size} selected"
+        removeChip.visibility = if (openPlaylist != null) View.VISIBLE else View.GONE
+        (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
+    }
+
+    private fun clearSelection() {
+        selected.clear()
+        updateSelection()
+    }
+
+    private fun selectedToQueue() {
+        val p = player ?: return
+        val songs = Library.songs(this).associateBy { it.getString("uri") }
+        val chosen = selected.mapNotNull { songs[it] }
+        p.addMediaItems(chosen.map(::item))
+        p.prepare()
+        Toast.makeText(this, "Added ${chosen.size} to queue", Toast.LENGTH_SHORT).show()
+        clearSelection()
+    }
+
+    private fun selectedToPlaylist() {
+        val uris = selected.toList()
+        val names = Library.playlists(this).keys().asSequence().toList()
+        val add = { name: String ->
+            val old = Library.playlist(this, name).map { it.getString("uri") }
+            val all = (old + uris).distinct()
+            Library.savePlaylists(this, Library.playlists(this).put(name, org.json.JSONArray(all)))
+            val added = all.size - old.size
+            Toast.makeText(this, "Added $added to $name", Toast.LENGTH_SHORT).show()
+            clearSelection()
+            openPlaylist?.let { show(Library.playlist(this, it)) }
+        }
+        sheet("Add ${uris.size} to…", (names + "+ New playlist").toTypedArray()) { i ->
+            if (i < names.size) add(names[i]) else newPlaylist { add(it) }
+        }
+    }
+
+    private fun removeSelected() {
+        val name = openPlaylist ?: return
+        val kept = Library.playlist(this, name).map { it.getString("uri") }.filter { it !in selected }
+        Library.savePlaylists(this, Library.playlists(this).put(name, org.json.JSONArray(kept)))
+        clearSelection()
+        show(Library.playlist(this, name))
+    }
+
+    /** Back leaves song selection before it leaves the app. */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (selected.isNotEmpty()) clearSelection() else super.onBackPressed()
+    }
+
     private fun openList(name: String) {
+        clearSelection()
         openPlaylist = name
         header.text = name
         playlistBar.visibility = View.VISIBLE
@@ -532,6 +608,7 @@ class MainActivity : Activity() {
 
     private fun showPlaylists() {
         openPlaylist = null
+        clearSelection()
         playlistBar.visibility = View.GONE
         header.text = "Library"
         shown = emptyList()
@@ -672,7 +749,12 @@ class MainActivity : Activity() {
                 row.addView(art, dp(52), dp(52))
                 row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
                 val song = shown[i]
-                row.addView(label("⋮", 22f, Color.LTGRAY) { details(song) })
+                if (selected.isEmpty()) row.addView(label("⋮", 22f, Color.LTGRAY) { details(song) })
+                else {
+                    val on = song.getString("uri") in selected
+                    if (on) row.background = round(CARD)
+                    row.addView(label(if (on) "✓" else "○", 22f, if (on) GREEN else Color.GRAY))
+                }
                 return row
             }
         }
@@ -1117,6 +1199,7 @@ class MainActivity : Activity() {
                 .setMessage(fresh().optString("lyrics", "No lyrics found")).setPositiveButton("Close", null).show()
         }
         row("lyrics", "Edit or search lyrics") { editLyrics(fresh()) }
+        row("lyrics", "Share lyrics card") { lyricsCard(fresh()) }
         row("note", "Change genre") {
             val input = EditText(this).apply { setText(song.optString("genre")) }
             AlertDialog.Builder(this).setTitle("Genre").setView(input).setPositiveButton("Save") { _, _ ->

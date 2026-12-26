@@ -77,6 +77,7 @@ object Sound {
 fun Activity.toolsMenu() {
     val fade = store(this).getBoolean("fade", false)
     val align = store(this).getBoolean("align", true)
+    val skip = store(this).getBoolean("skipSilence", false)
     fun on(value: Boolean) = if (value) "On" else "Off"
     cards("Settings", listOf("🎵|Music|Folders and genres", "🔊|Sound|Equalizer and fading",
         "📝|Lyrics|Timing", "🎨|Appearance|Your colours", "💾|Backup|Save or restore", "📊|Stats|Your week in music")) { section ->
@@ -88,8 +89,13 @@ fun Activity.toolsMenu() {
                     else -> openYouTubeMusic("")
                 }
             }
-            1 -> sheet("Sound", arrayOf("🎚   Equalizer and bass", "🌊   Fade between songs: ${on(fade)}")) { i ->
-                if (i == 0) Sound.dialog(this) else store(this).edit().putBoolean("fade", !fade).apply()
+            1 -> sheet("Sound", arrayOf("🎚   Equalizer and bass", "🌊   Fade between songs: ${on(fade)}",
+                "⏩   Skip silence: ${on(skip)}")) { i ->
+                when (i) {
+                    0 -> Sound.dialog(this)
+                    1 -> store(this).edit().putBoolean("fade", !fade).apply()
+                    else -> store(this).edit().putBoolean("skipSilence", !skip).apply()
+                }
             }
             2 -> sheet("Lyrics", arrayOf("🎯   Auto-adjust lyric timing: ${on(align)}")) { _ ->
                 store(this).edit().putBoolean("align", !align).apply()

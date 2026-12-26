@@ -52,7 +52,9 @@ class PlaybackService : MediaSessionService() {
         handler.post(object : Runnable {
             override fun run() {
                 if (running !== player) return
-                val on = getSharedPreferences("library", 0).getBoolean("fade", false)
+                val settings = getSharedPreferences("library", 0)
+                player.skipSilenceEnabled = settings.getBoolean("skipSilence", false)
+                val on = settings.getBoolean("fade", false)
                 val left = player.duration - player.currentPosition
                 player.volume = if (on && player.duration > 0)
                     (minOf(player.currentPosition, left) / 3000f).coerceIn(0f, 1f) else 1f
