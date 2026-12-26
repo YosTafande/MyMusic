@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 private var BG = Color.parseColor("#0B0B0F")
-private val CARD = Color.parseColor("#1C1C24")
+private var CARD = Color.parseColor("#1C1C24")
 private var GREEN = Color.parseColor("#1DB954")
 
 class MainActivity : Activity() {
@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var total: TextView
     private var folders: List<String>? = null
     private var openPlaylist: String? = null
+    private lateinit var playlistBar: LinearLayout
     private lateinit var miniArt: ImageView
     private lateinit var miniText: TextView
     private lateinit var miniPlay: ImageView
@@ -79,6 +80,9 @@ class MainActivity : Activity() {
         val look = getSharedPreferences("library", 0)
         GREEN = look.getInt("accent", GREEN)
         BG = look.getInt("bg", BG)
+        CARD = surface(this)
+        // forget the old music server login
+        deleteSharedPreferences("online")
         window.statusBarColor = BG
         window.navigationBarColor = BG
         val root = LinearLayout(this).apply {
@@ -86,7 +90,6 @@ class MainActivity : Activity() {
             setBackgroundColor(BG); setPadding(dp(12), 0, dp(12), 0)
         }
         header = label("Home", 26f).apply { typeface = Typeface.DEFAULT_BOLD }
-        header.setOnClickListener { openPlaylist?.let { addSongs(it) } }
         root.addView(header)
         total = label("", 13f, Color.GRAY).apply { setPadding(dp(8), 0, 0, dp(8)) }
         root.addView(total)
@@ -123,12 +126,33 @@ class MainActivity : Activity() {
         chips.addView(chip("⚙ Settings") { toolsMenu() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
-        list = ListView(this).apply { divider = null }
+        playlistBar = LinearLayout(this).apply { setPadding(0, 0, 0, dp(10)) }
+        playlistBar.addView(chip("▶ Play") {
+            if (shown.isEmpty()) openPlaylist?.let { addSongs(it) } else play(0)
+        })
+        playlistBar.addView(chip("🔀 Shuffle") {
+            if (shown.isEmpty()) openPlaylist?.let { addSongs(it) } else playShuffled(shown)
+        })
+        playlistBar.addView(chip("+ Add songs") { openPlaylist?.let { addSongs(it) } })
+        root.addView(HorizontalScrollView(this).apply { addView(playlistBar) })
+        list = ListView(this).apply { divider = null; isFastScrollEnabled = true }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val mini = LinearLayout(this).apply {
             background = round(CARD); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener { nowPlaying() }
+        }
+        // swipe the mini player left or right to change songs
+        var miniX = 0f
+        mini.setOnTouchListener { v, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) miniX = e.rawX
+            if (e.action == MotionEvent.ACTION_UP) {
+                val moved = e.rawX - miniX
+                if (moved < -dp(60)) player?.seekToNextMediaItem()
+                else if (moved > dp(60)) player?.seekToPreviousMediaItem()
+                else v.performClick()
+            }
+            true
         }
         miniArt = ImageView(this)
         miniText = label("Nothing playing", 14f).apply { maxLines = 2 }
@@ -162,6 +186,7 @@ class MainActivity : Activity() {
             openPlaylist = null
             searchBox.visibility = if (tab == "Search") View.VISIBLE else View.GONE
             chipBar.visibility = if (tab == "Home") View.VISIBLE else View.GONE
+            playlistBar.visibility = View.GONE
             searchBox.setText("")
             if (tab == "Library") showPlaylists() else show(Library.songs(this))
             buttons.forEachIndexed { i, b ->
@@ -178,9 +203,6 @@ class MainActivity : Activity() {
             buttons.add(b)
             nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        nav.addView(label("Online", 14f, Color.GRAY) {
-            openOnline(player)
-        }.apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)) }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(nav)
         setContentView(root)
 
@@ -224,12 +246,7 @@ class MainActivity : Activity() {
         }
         list.setOnItemLongClickListener { _, _, i, _ ->
             val names = folders
-            if (names == null) details(shown[i]) else if (i > 0) AlertDialog.Builder(this)
-                .setTitle("Delete ${names[i - 1]}?").setNegativeButton("Cancel", null)
-                .setPositiveButton("Delete") { _, _ ->
-                    Library.savePlaylists(this, Library.playlists(this).apply { remove(names[i - 1]) })
-                    showPlaylists()
-                }.show()
+            if (names == null) details(shown[i]) else if (i > 0) playlistMenu(names[i - 1])
             true
         }
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
@@ -421,9 +438,50 @@ class MainActivity : Activity() {
             }
     }
 
+    /** Long press on a playlist. */
+    private fun playlistMenu(name: String) {
+        sheet(name, arrayOf("▶   Play", "🔀   Shuffle", "➕   Add to queue", "✏   Rename", "🗑   Delete")) { choice ->
+            val songs = Library.playlist(this, name)
+            when (choice) {
+                0 -> startPlaylist(name)
+                1 -> if (songs.isNotEmpty()) playShuffled(songs)
+                2 -> player?.let { p ->
+                    p.addMediaItems(songs.map(::item))
+                    p.prepare()
+                    Toast.makeText(this, "Added ${songs.size} to queue", Toast.LENGTH_SHORT).show()
+                }
+                3 -> renamePlaylist(name)
+                else -> AlertDialog.Builder(this).setTitle("Delete $name?").setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        Library.savePlaylists(this, Library.playlists(this).apply { remove(name) })
+                        showPlaylists()
+                    }.show()
+            }
+        }
+    }
+
+    private fun renamePlaylist(old: String) {
+        val input = EditText(this).apply { setText(old); setSingleLine() }
+        AlertDialog.Builder(this).setTitle("Rename playlist").setView(input).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                val all = Library.playlists(this)
+                if (name.isEmpty() || name == old) return@setPositiveButton
+                if (all.has(name)) {
+                    Toast.makeText(this, "You already have a playlist called $name", Toast.LENGTH_SHORT).show()
+                } else {
+                    all.put(name, all.getJSONArray(old))
+                    all.remove(old)
+                    Library.savePlaylists(this, all)
+                    showPlaylists()
+                }
+            }.show()
+    }
+
     private fun openList(name: String) {
         openPlaylist = name
-        header.text = "$name   ＋ Add songs"
+        header.text = name
+        playlistBar.visibility = View.VISIBLE
         show(Library.playlist(this, name))
     }
 
@@ -434,25 +492,70 @@ class MainActivity : Activity() {
             return
         }
         val inside = Library.playlist(this, name).map { it.getString("uri") }.toSet()
-        val checked = BooleanArray(all.size) { all[it].getString("uri") in inside }
-        AlertDialog.Builder(this).setTitle("Songs in $name")
-            .setMultiChoiceItems(all.map { it.getString("title") }.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+        val picked = inside.toMutableSet()
+        val search = EditText(this).apply { hint = "Search your songs"; setSingleLine() }
+        val choices = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE; isFastScrollEnabled = true }
+        var visible = all.toList()
+        fun fill() {
+            val words = search.text.toString().trim()
+            visible = all.filter {
+                val text = "${it.getString("title")} ${it.optString("artist")} ${it.optString("alt")}"
+                text.contains(words, true) || Library.soundsLike(text, words)
+            }
+            choices.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice,
+                visible.map { "${it.getString("title")}\n${it.optString("artist")}" })
+            visible.forEachIndexed { i, song -> choices.setItemChecked(i, song.getString("uri") in picked) }
+        }
+        choices.setOnItemClickListener { _, _, i, _ ->
+            val uri = visible[i].getString("uri")
+            if (choices.isItemChecked(i)) picked.add(uri) else picked.remove(uri)
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = fill()
+        })
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), 0) }
+        box.addView(search, -1, -2)
+        box.addView(choices, LinearLayout.LayoutParams(-1, resources.displayMetrics.heightPixels * 45 / 100))
+        fill()
+        AlertDialog.Builder(this).setTitle("Songs in $name").setView(box)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
-                for ((i, song) in all.withIndex())
-                    if (checked[i] != (song.getString("uri") in inside)) Library.toggleInPlaylist(this, name, song.getString("uri"))
+                for (song in all) {
+                    val uri = song.getString("uri")
+                    if ((uri in picked) != (uri in inside)) Library.toggleInPlaylist(this, name, uri)
+                }
                 openList(name)
             }.show()
     }
 
     private fun showPlaylists() {
         openPlaylist = null
+        playlistBar.visibility = View.GONE
         header.text = "Library"
         shown = emptyList()
         val names = Library.playlists(this).keys().asSequence().toList()
         folders = names
-        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, listOf("+ New playlist") +
-            names.map { "$it\n${Library.playlist(this, it).size} songs" })
+        list.adapter = object : BaseAdapter() {
+            override fun getCount() = names.size + 1
+            override fun getItem(i: Int) = i
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, old: View?, parent: ViewGroup): View {
+                if (i == 0) return label("+ New playlist", 17f, GREEN).apply { setPadding(dp(8), dp(16), 0, dp(16)) }
+                val name = names[i - 1]
+                val count = Library.playlist(this@MainActivity, name).size
+                val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+                row.addView(label("$name\n" + if (count == 1) "1 song" else "$count songs", 16f),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(ImageView(this@MainActivity).apply {
+                    setImageDrawable(icon("play", BG)); setPadding(dp(13), dp(13), dp(13), dp(13))
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(GREEN) }
+                    setOnClickListener { startPlaylist(name) }
+                }, dp(44), dp(44))
+                return row
+            }
+        }
         total.text = "${names.size} playlists · ${Library.songs(this).size} songs"
     }
 
@@ -546,7 +649,9 @@ class MainActivity : Activity() {
             text.contains(filter, true) || Library.soundsLike("${it.getString("title")} ${it.optString("artist")} ${it.optString("alt")}", filter)
         }
         val after = shown.map { it.getString("uri") }
-        total.text = if (shown.size == 1) "1 song" else "${shown.size} songs"
+        val minutes = shown.sumOf { it.optInt("seconds") } / 60
+        val length = if (minutes >= 60) "  ·  ${minutes / 60} h ${minutes % 60} min" else if (minutes > 0) "  ·  $minutes min" else ""
+        total.text = (if (shown.size == 1) "1 song" else "${shown.size} songs") + length
         val kept = before.filter { it in after }
         val sameList = kept.isNotEmpty() && kept.size >= before.size - 1 && after.filter { it in before } == kept
         val scroll = if (sameList) list.onSaveInstanceState() else null
@@ -880,6 +985,31 @@ class MainActivity : Activity() {
         p.play()
     }
 
+    private fun playShuffled(songs: List<JSONObject>) {
+        val p = player ?: return
+        queue = songs
+        p.shuffleModeEnabled = false
+        p.setMediaItems(songs.shuffled().map(::item), 0, 0)
+        p.repeatMode = Player.REPEAT_MODE_ALL
+        p.prepare()
+        p.play()
+    }
+
+    /** Plays a playlist straight from the Library list. */
+    private fun startPlaylist(name: String) {
+        val songs = Library.playlist(this, name)
+        if (songs.isEmpty()) {
+            openList(name)
+            addSongs(name)
+            return
+        }
+        val before = shown
+        shown = songs
+        play(0)
+        shown = before
+        Toast.makeText(this, "Playing $name", Toast.LENGTH_SHORT).show()
+    }
+
     /** Smart shuffle: reorders the other songs around the one playing, without interrupting it. */
     private fun smartShuffle() {
         val p = player ?: return
@@ -900,8 +1030,8 @@ class MainActivity : Activity() {
     private fun current(): JSONObject? {
         val playing = player?.currentMediaItem ?: return null
         return Library.songs(this).find { it.getString("uri") == playing.mediaId } ?: JSONObject().put("uri", playing.mediaId)
-            .put("title", playing.mediaMetadata.title?.toString() ?: "Online")
-            .put("artist", "☁ " + (playing.mediaMetadata.artist?.toString() ?: ""))
+            .put("title", playing.mediaMetadata.title?.toString() ?: "Unknown song")
+            .put("artist", playing.mediaMetadata.artist?.toString() ?: "")
             .put("art", playing.mediaMetadata.artworkUri?.toString() ?: "")
     }
 

@@ -41,9 +41,11 @@ private fun levels(c: Context, uri: String, partly: (FloatArray) -> Unit): Float
         decoder.configure(format, null, null, 0)
         decoder.start()
         val info = MediaCodec.BufferInfo()
+        // resetting a decoder before it has answered once can lose its setup, leaving only silence
+        var answered = false
         for (point in 0 until BARS) {
             source.seekTo(length * point / BARS, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            decoder.flush()
+            if (answered) decoder.flush()
             var sum = 0f
             var count = 0
             var heard = 0
@@ -58,6 +60,7 @@ private fun levels(c: Context, uri: String, partly: (FloatArray) -> Unit): Float
                     } else decoder.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 }
                 val out = decoder.dequeueOutputBuffer(info, 5000)
+                if (out >= 0 || out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) answered = true
                 if (out >= 0) {
                     val pcm = decoder.getOutputBuffer(out)!!.order(ByteOrder.nativeOrder()).asShortBuffer()
                     for (i in 0 until pcm.limit() step 8) {
@@ -91,22 +94,25 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
     var progress = 0f
         set(value) { field = value; invalidate() }
 
-    private var problem = ""
     private var loaded = "-"
 
     fun load(uri: String) {
         wanted = uri
-        problem = ""
         loaded = "-"
         data = FloatArray(BARS)
         invalidate()
         fun show(found: FloatArray) { post { if (wanted == uri) { data = found; invalidate() } } }
         thread {
-            try {
-                show(levels(context.applicationContext, uri) { show(it) })
-                post { if (wanted == uri) loaded = uri }
-            } catch (e: Exception) {
-                post { if (wanted == uri) { problem = "Waveform failed: ${e.javaClass.simpleName} ${e.message}"; invalidate() } }
+            // the phone's decoder can be busy for a moment, so try twice before giving up
+            for (attempt in 1..2) {
+                try {
+                    show(levels(context.applicationContext, uri) { show(it) })
+                    post { if (wanted == uri) loaded = uri }
+                    break
+                } catch (e: Exception) {
+                    android.util.Log.w("Waveform", "attempt $attempt failed", e)
+                    if (attempt == 1) Thread.sleep(700)
+                }
             }
         }
     }
@@ -146,10 +152,6 @@ class WaveBar(context: Context, private val accent: Int, private val onSeek: (Fl
         }
         paint.color = Color.WHITE
         canvas.drawCircle(ball, height / 2f, pad, paint)
-        if (problem.isNotEmpty()) {
-            paint.textSize = 11 * resources.displayMetrics.density
-            canvas.drawText(problem, pad, paint.textSize, paint)
-        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

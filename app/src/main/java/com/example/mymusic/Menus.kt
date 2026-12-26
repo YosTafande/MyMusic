@@ -28,7 +28,7 @@ private fun Activity.panel(title: String): Pair<Dialog, LinearLayout> {
     val dialog = Dialog(this, android.R.style.Theme_Material_Dialog_NoActionBar)
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(px(14), px(14), px(14), px(20))
-        background = GradientDrawable().apply { setColor(0xFF15151C.toInt()); cornerRadius = px(28).toFloat() }
+        background = GradientDrawable().apply { setColor(surface(this@panel)); cornerRadius = px(28).toFloat() }
     }
     box.addView(View(this).apply { background = card(Color.GRAY, Color.GRAY) },
         LinearLayout.LayoutParams(px(40), px(5)).apply { gravity = Gravity.CENTER_HORIZONTAL })
