@@ -85,6 +85,7 @@ class PlaybackService : MediaSessionService() {
         })
         player.addListener(object : Player.Listener {
             private var skipsInRow = 0
+            private val skipped = mutableSetOf<String>()
 
             private fun remember() {
                 val id = player.currentMediaItem?.mediaId ?: return
@@ -105,7 +106,16 @@ class PlaybackService : MediaSessionService() {
                 if (!automatic && reason != Player.DISCONTINUITY_REASON_SEEK) return
                 val verdict = if (automatic) "plays" else Library.judge(this@PlaybackService, id, old.positionMs)
                 skipsInRow = if (verdict == "skips") skipsInRow + 1 else 0
+                if (skipsInRow == 0) skipped.clear() else skipped.add(old.mediaItem?.mediaMetadata?.artist?.toString() ?: "")
                 Library.count(this@PlaybackService, id, verdict)
+                // a few skips in a row: the current order isn't working
+                if (skipsInRow >= 3) {
+                            android.os.Handler(player.applicationLooper).post {
+                        reorderUpcoming(this@PlaybackService, player, skipped.toSet())
+                        skipped.clear()
+                        android.widget.Toast.makeText(this@PlaybackService, "Queue changed", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
                 if (skipsInRow >= 3) Library.comfort(this@PlaybackService)?.let { song ->
                     val id = song.getString("uri")
                     android.os.Handler(player.applicationLooper).post {
@@ -116,11 +126,7 @@ class PlaybackService : MediaSessionService() {
                                 .setArtist(song.optString("artist")).build()).build())
                     }
                 }
-                // two skips in a row: the current order isn't working
-                if (skipsInRow >= 2 && Library.smart(this@PlaybackService)) {
-                    skipsInRow = 0
-                    android.os.Handler(player.applicationLooper).post { reorderUpcoming(this@PlaybackService, player) }
-                }
+                if (skipsInRow >= 3) skipsInRow = 0
             }
         })
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {

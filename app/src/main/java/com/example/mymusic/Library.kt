@@ -54,7 +54,9 @@ object Library {
     @Synchronized fun count(c: Context, uri: String, key: String) {
         val s = songs(c).find { it.getString("uri") == uri } ?: return
         if (key == "partial") {
-            save(c, s.put("last", System.currentTimeMillis()))
+            val inMood = "partial_${mood(c)}"
+            save(c, s.put("partial", s.optInt("partial") + 1).put(inMood, s.optInt(inMood) + 1)
+                .put("last", System.currentTimeMillis()))
             return
         }
         val time = "${key}_${hourKey()}"
@@ -501,10 +503,11 @@ object Library {
         val score = all.associate {
             val plays = it.optInt("plays_$mood")
             val skips = it.optInt("skips_$mood")
-            val inMood = (plays + 1.0) / (plays + skips + 2.0)
+            val partial = it.optInt("partial_$mood")
+            val inMood = (plays + 0.5 * partial + 1.0) / (plays + skips + partial + 2.0)
             // a like is a small nudge, stronger in a mood where you've actually played the song
             val liked = if (it.optInt("liked") == 1) (if (plays > 0) 1.2 else 0.5) else 0.0
-            val unheard = if (it.optInt("plays") + it.optInt("skips") == 0) 2.0 else 0.0
+            val unheard = if (it.optInt("plays") + it.optInt("skips") + it.optInt("partial") == 0) 2.0 else 0.0
             val fits = if (moodFits(mood, it.optString("genre"))) 1.0 else 0.0
             // does it usually get finished at this time of day?
             val atThisHour = (it.optInt("plays_$hour") + 1.0) / (it.optInt("plays_$hour") + it.optInt("skips_$hour") + 2.0)
@@ -565,10 +568,14 @@ object Library {
 }
 
 /** Re-ranks the songs after the current one. The song playing is not touched. */
-fun reorderUpcoming(c: Context, p: Player) {
+/** Artists in `avoid` were just skipped, so they go to the back. */
+fun reorderUpcoming(c: Context, p: Player, avoid: Set<String> = emptySet()) {
     val from = p.currentMediaItemIndex + 1
     if (from >= p.mediaItemCount) return
     val order = Library.recommended(c).map { it.getString("uri") }
-    val upcoming = (from until p.mediaItemCount).map { p.getMediaItemAt(it) }.sortedBy { order.indexOf(it.mediaId) }
+    val upcoming = (from until p.mediaItemCount).map { p.getMediaItemAt(it) }.sortedBy {
+        val artist = it.mediaMetadata.artist?.toString() ?: ""
+        order.indexOf(it.mediaId) + if (artist.isNotEmpty() && artist in avoid) order.size else 0
+    }
     p.replaceMediaItems(from, p.mediaItemCount, upcoming)
 }
