@@ -103,6 +103,11 @@ class PlaybackService : MediaSessionService() {
                 skipsInRow = if (verdict == "skips") skipsInRow + 1 else 0
                 if (skipsInRow == 0) skipped.clear() else skipped.add(id)
                 Library.count(this@PlaybackService, id, verdict)
+                // two skipped picks in one language: choose the coming ones again
+                if (old.mediaItem?.by() == "auto" && Library.skippedPick(this@PlaybackService, id, verdict == "skips")) handler.post {
+                    for (i in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1)
+                        if (player.getMediaItemAt(i).by() == "auto") player.removeMediaItem(i)
+                }
                 // a few skips in a row: the current order isn't working
                 if (skipsInRow >= 3) {
                             android.os.Handler(player.applicationLooper).post {

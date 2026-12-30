@@ -98,8 +98,9 @@ fun Activity.toolsMenu() {
             }
             3 -> themeStudio()
             4 -> sheet("Backup", arrayOf("💾   Save a backup", "♻   Restore a backup",
-                "🔁   Weekly automatic backup: ${on(store(this).contains("backupFolder"))}")) { i ->
-                if (i == 2) {
+                "🔁   Weekly automatic backup: ${on(store(this).contains("backupFolder"))}", "🎭   Load song moods")) { i ->
+                if (i == 3) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 8)
+                else if (i == 2) {
                     if (store(this).contains("backupFolder"))
                         store(this).edit().remove("backupFolder").remove("backupFile").remove("backupAt").apply()
                     else {
@@ -211,6 +212,26 @@ fun Activity.handleTool(request: Int, data: Uri, changed: () -> Unit) {
                     store(this).edit().putString("backupFolder", data.toString()).remove("backupFile").remove("backupAt").apply()
                     autoBackup()
                     say("Automatic backup is on")
+                }
+                8 -> {
+                    // only the mood is taken, so play counts and everything else stay as they are
+                    val moods = JSONObject(contentResolver.openInputStream(data)!!.use { it.readBytes().decodeToString() })
+                        .getJSONArray("moods")
+                    val byUri = mutableMapOf<String, String>()
+                    val byName = mutableMapOf<String, String>()
+                    fun name(s: JSONObject) = "${s.optString("title")}|${s.optString("artist")}".lowercase()
+                    for (i in 0 until moods.length()) {
+                        val m = moods.getJSONObject(i)
+                        byUri[m.optString("uri")] = m.getString("mood")
+                        byName[name(m)] = m.getString("mood")
+                    }
+                    var set = 0
+                    for (song in Library.songs(this)) {
+                        val mood = byUri[song.getString("uri")] ?: byName[name(song)] ?: continue
+                        Library.save(this, song.put("vibe", mood))
+                        set++
+                    }
+                    say("Added moods to $set songs")
                 }
                 6 -> {
                     val all = JSONObject(contentResolver.openInputStream(data)!!.use { it.readBytes().decodeToString() })

@@ -65,7 +65,10 @@ fun topUp(c: Context, p: Player) {
     val recent = minOf(20, Library.songs(c).size / 2)
     val skip = (maxOf(0, p.currentMediaItemIndex - recent) until p.mediaItemCount)
         .map { p.getMediaItemAt(it).mediaId }.toSet()
-    val picks = Library.picks(c, playing, skip, BATCH)
+    val items = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }
+    val chosen = items.indexOfLast { it.by() != "auto" }
+    val anchor = if (chosen < 0) playing else items[chosen].mediaId
+    val picks = Library.picks(c, playing, anchor, items.size - chosen - 1, skip, BATCH)
     if (picks.isNotEmpty()) p.addMediaItems(picks.map { songItem(it, "auto") })
 }
 

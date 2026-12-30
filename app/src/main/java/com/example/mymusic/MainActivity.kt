@@ -482,7 +482,12 @@ class MainActivity : Activity() {
                 val row = LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), 0, dp(8))
                     if (at == current) background = GradientDrawable().apply { setColor(CARD); cornerRadius = dp(14).toFloat() }
-                    setOnClickListener { if (doubleTap("queue$at")) { p.seekTo(at, 0); p.play(); redraw() } }
+                    setOnClickListener { if (doubleTap("queue$at")) {
+                        // playing a pick yourself makes it your choice
+                        val item = p.getMediaItemAt(at)
+                        if (at != p.currentMediaItemIndex && item.by() == "auto") p.replaceMediaItem(at, item.tagged("list"))
+                        p.seekTo(at, 0); p.play(); redraw()
+                    } }
                 }
                 val art = ImageView(this)
                 cover(art, song.optString("art"))
@@ -1363,7 +1368,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
         val picture = data?.data
-        if (request in 4..7) {
+        if (request in 4..8) {
             if (result == RESULT_OK && picture != null)
                 handleTool(request, picture) { if (folders == null && openPlaylist == null) show(library()) }
             return
@@ -1436,6 +1441,14 @@ class MainActivity : Activity() {
         }
         row("lyrics", "Edit or search lyrics") { editLyrics(fresh()) }
         row("lyrics", "Share lyrics card") { lyricsCard(fresh()) }
+        val vibe = Library.vibeName(song)
+        row("note", if (vibe.isEmpty()) "Set mood" else "Mood: $vibe") {
+            sheet("Mood of this song", (Library.vibes.map { it.second } + "Not set").toTypedArray()) { i ->
+                val s = fresh()
+                if (i < Library.vibes.size) s.put("vibe", Library.vibes[i].first) else s.remove("vibe")
+                Library.save(this, s)
+            }
+        }
         row("note", "Change genre") {
             val input = EditText(this).apply { setText(song.optString("genre")) }
             AlertDialog.Builder(this).setTitle("Genre").setView(input).setPositiveButton("Save") { _, _ ->

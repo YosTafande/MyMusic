@@ -534,12 +534,14 @@ object Library {
                 Math.random() * 3)
         }
         // the most recently heard 60% of the library rests, oldest of them coming back first
-        val resting = all.filter { it.optLong("last") > 0 }.sortedByDescending { it.optLong("last") }
-            .take(all.size * 6 / 10).map { it.getString("uri") }.toSet()
+        val resting = resting(all)
         val (waiting, ready) = all.filter { it.optInt("disliked") == 0 }.partition { it.getString("uri") in resting }
         val ordered = ready.sortedByDescending { score[it.getString("uri")] } + waiting.sortedBy { it.optLong("last") }
         return spread(ordered, after(c)) + all.filter { it.optInt("disliked") == 1 }
     }
+
+    private fun resting(all: List<JSONObject>) = all.filter { it.optLong("last") > 0 }
+        .sortedByDescending { it.optLong("last") }.take(all.size * 6 / 10).map { it.getString("uri") }.toSet()
 
     /** At most one adored song in every 8, and no artist twice within 3 songs, where possible. */
     private fun spread(ranked: List<JSONObject>, follows: JSONObject): List<JSONObject> {
@@ -583,31 +585,117 @@ object Library {
     private fun singers(song: JSONObject) = song.optString("artist").lowercase().split(",", "&", "،")
         .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
-    /** What to play after `seed`: your general taste, pulled towards songs that go with it. */
-    fun picks(c: Context, seed: String, skip: Set<String>, count: Int): List<JSONObject> {
+    /** The mood of a song, one letter each, saved on the song as "vibe". */
+    val vibes = listOf("R" to "Romantic", "H" to "Happy", "S" to "Sad", "C" to "Calm", "E" to "Intense", "B" to "Breakup")
+    fun vibeName(song: JSONObject) = vibes.find { it.first == song.optString("vibe") }?.second ?: ""
+    private val nearMoods = setOf("BS", "BE", "CS", "CR", "HR", "EH")
+
+    private fun closeness(a: String, b: String) = when {
+        a.isEmpty() || b.isEmpty() -> 0.0
+        a == b -> 2.0
+        listOf(a, b).sorted().joinToString("") in nearMoods -> 1.0
+        else -> 0.0
+    }
+
+    /** "ar" or "en", judged by the alphabet of the lyrics, or of the names when there are none. */
+    private fun language(song: JSONObject): String {
+        var arabic = 0
+        var latin = 0
+        var tag = false
+        // text in [brackets] is timing and section names, not lyrics
+        for (ch in song.optString("lyrics")) when {
+            ch == '[' -> tag = true
+            ch == ']' -> tag = false
+            tag -> {}
+            ch in '\u0600'..'\u06FF' -> arabic++
+            ch in 'a'..'z' || ch in 'A'..'Z' -> latin++
+        }
+        if (arabic + latin > 0) return if (arabic > latin) "ar" else "en"
+        val names = song.optString("title") + song.optString("artist")
+        return if (names.any { it in '\u0600'..'\u06FF' } || family(song.optString("genre")) == "arabic") "ar" else "en"
+    }
+
+    /** A language whose picks you keep skipping, until you choose a song yourself again. */
+    private var tired: String? = null
+    private var tiredSince: String? = null
+    private var lastSkipped = ""
+
+    /** Call for every pick you leave. True when two in a row in one language were skipped. */
+    fun skippedPick(c: Context, uri: String, skipped: Boolean): Boolean {
+        val language = if (skipped) song(c, uri)?.let { language(it) } ?: "" else ""
+        val twice = language.isNotEmpty() && language == lastSkipped
+        lastSkipped = if (twice) "" else language
+        if (twice) { tired = language; tiredSince = null }
+        return twice
+    }
+
+    /**
+     * What to play after `seed`: your general taste, pulled towards songs that go with it.
+     * `anchor` is the last song you chose yourself; only it decides which language leads,
+     * so picks can't keep feeding themselves. `queued` is how many picks already follow it.
+     */
+    fun picks(c: Context, seed: String, anchor: String, queued: Int, skip: Set<String>, count: Int): List<JSONObject> {
         val ranked = recommended(c).filter { it.optInt("disliked") == 0 }
-        val now = songs(c).find { it.getString("uri") == seed }
+        val all = songs(c)
+        val now = all.find { it.getString("uri") == seed }
         val follows = after(c).optJSONObject(seed)
+        val resting = resting(all)
         val scored = ranked.mapIndexed { place, song ->
             var score = 4.0 * (ranked.size - place) / ranked.size
             if (now != null) {
                 if (singers(song).any { it in singers(now) }) score += 1.5
                 val genre = now.optString("genre")
                 if (genre.isNotEmpty() && family(song.optString("genre")) == family(genre)) score += 2.0
+                score += closeness(now.optString("vibe"), song.optString("vibe"))
             }
             // songs you've often finished right after this one
             score += minOf(follows?.optInt(song.getString("uri")) ?: 0, 3)
+            // often skipped counts against a song, unless you hearted it
+            if (song.optInt("liked") == 0 && song.optInt("adored") == 0)
+                score -= minOf(1.5, 0.75 * maxOf(0, song.optInt("skips") - song.optInt("plays")))
             song to score
         }.filter { it.first.getString("uri") !in skip && it.first.getString("uri") !in dropped }
             .sortedByDescending { it.second }.map { it.first }
+
+        val chosen = all.find { it.getString("uri") == anchor }
+        val lead = chosen?.let { language(it) }
+        if (tired != null) {
+            if (tiredSince == null) tiredSince = anchor
+            else if (tiredSince != anchor) tired = null
+        }
+        val natural = all.count { language(it) == lead }.toDouble() / maxOf(1, all.size)
+        // strong right after your choice, then fading back to the usual mix of your library
+        fun share(position: Int) = when {
+            tired == lead -> minOf(natural, 0.2)
+            position < 5 -> maxOf(natural, 0.7)
+            position < 10 -> maxOf(natural, 0.5)
+            else -> natural
+        }
+
         // no more than two by the same artist at a time
         val used = mutableMapOf<String, Int>()
-        return scored.filter {
-            val artist = it.optString("artist")
-            val times = (used[artist] ?: 0) + 1
-            used[artist] = times
-            artist.isEmpty() || times <= 2
-        }.take(count)
+        val left = scored.toMutableList()
+        fun take(wanted: (JSONObject) -> Boolean): JSONObject? {
+            val i = left.indexOfFirst { wanted(it) && (it.optString("artist").isEmpty() || (used[it.optString("artist")] ?: 0) < 2) }
+            if (i < 0) return null
+            return left.removeAt(i).also { used[it.optString("artist")] = (used[it.optString("artist")] ?: 0) + 1 }
+        }
+        fun fresh(song: JSONObject) = song.getString("uri") !in resting
+
+        val out = mutableListOf<JSONObject>()
+        var due = 0.5
+        for (position in 0 until queued + count) {
+            due += if (lead == null) 0.0 else share(position)
+            val same = due >= 1.0
+            if (same) due -= 1.0
+            if (position < queued) continue
+            val song = if (lead == null) take { true }
+                // a song that is still resting is never brought back just to fill a language slot
+                else if (same) take { language(it) == lead && fresh(it) } ?: take { language(it) != lead && fresh(it) }
+                else take { language(it) != lead && fresh(it) }
+            (song ?: take { true })?.let { out.add(it) }
+        }
+        return out
     }
 
     private fun skippingALot() = session.takeLast(6).count { it.third < 0 } >= 3
@@ -621,7 +709,7 @@ object Library {
     private fun family(genre: String): String {
         val g = genre.lowercase()
         val groups = mapOf(
-            "arabic" to listOf("arab", "khaleeji", "mahraganat", "shaabi"),
+            "arabic" to listOf("arab", "egypt", "khaleeji", "mahraganat", "shaabi"),
             "hiphop" to listOf("hip", "rap", "r&b", "soul"),
             "electronic" to listOf("electro", "dance", "house", "techno"),
             "rock" to listOf("rock", "metal", "alternative", "punk"),
