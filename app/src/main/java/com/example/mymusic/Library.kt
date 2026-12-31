@@ -391,10 +391,13 @@ object Library {
         song.optInt("seconds") > 0 && Math.abs(t.optLong("trackTimeMillis") / 1000 - song.optInt("seconds")) <= 3
 
     private fun score(t: JSONObject, song: JSONObject): Double {
-        val q = words(song.getString("query"))
+        val q = words(searchText(song))
         return 3 * overlap(t.optString("trackName"), q) + 2 * overlap(t.optString("artistName"), q) +
             if (closeLength(t, song)) 2 else 0
     }
+
+    private fun searchText(song: JSONObject) =
+        song.optString("query").ifBlank { "${song.optString("artist")} ${song.optString("title")}".trim() }
 
     /** Possible matches, best first. */
     fun candidates(song: JSONObject): List<JSONObject> {
@@ -419,7 +422,7 @@ object Library {
                     .put("trackTimeMillis", t.optLong("duration") * 1000).put("source", "Deezer")
             }
         }
-        val query = song.getString("query")
+        val query = searchText(song)
         val loose = query.replace(Regex("""\(.*?\)|\[.*?]|\||(?i)\b(feat|ft)\b.*"""), " ").replace(" - ", " ").trim()
         // each source may fail or find nothing without affecting the other
         val found = listOf(::search, ::egypt, ::deezer).flatMap { source ->
@@ -440,7 +443,7 @@ object Library {
     /** Only accepts a result that resembles the file; otherwise the file's own name is kept. */
     fun match(song: JSONObject) {
         val best = candidates(song).firstOrNull() ?: return
-        val titleFits = overlap(best.optString("trackName"), words(song.getString("query"))) >= 0.6
+        val titleFits = overlap(best.optString("trackName"), words(searchText(song))) >= 0.6
         if (titleFits || closeLength(best, song)) apply(song, best)
     }
 
@@ -587,7 +590,15 @@ object Library {
 
     /** The mood of a song, one letter each, saved on the song as "vibe". */
     val vibes = listOf("R" to "Romantic", "H" to "Happy", "S" to "Sad", "C" to "Calm", "E" to "Intense", "B" to "Breakup")
-    fun vibeName(song: JSONObject) = vibes.find { it.first == song.optString("vibe") }?.second ?: ""
+    fun vibeName(song: JSONObject) = song.optString("vibe").let { saved -> vibes.find { it.first == saved }?.second ?: saved }
+
+    /** Moods you made yourself, saved under their own names. */
+    fun ownVibes(c: Context): List<String> {
+        val a = JSONArray(prefs(c).getString("vibes", "[]"))
+        return List(a.length()) { a.getString(it) }
+    }
+    fun addVibes(c: Context, names: List<String>) =
+        prefs(c).edit().putString("vibes", JSONArray((ownVibes(c) + names).distinct()).toString()).apply()
     private val nearMoods = setOf("BS", "BE", "CS", "CR", "HR", "EH")
 
     private fun closeness(a: String, b: String) = when {
@@ -634,8 +645,9 @@ object Library {
      * `anchor` is the last song you chose yourself; only it decides which language leads,
      * so picks can't keep feeding themselves. `queued` is how many picks already follow it.
      */
-    fun picks(c: Context, seed: String, anchor: String, queued: Int, skip: Set<String>, count: Int): List<JSONObject> {
-        val ranked = recommended(c).filter { it.optInt("disliked") == 0 }
+    fun picks(c: Context, seed: String, anchor: String, queued: Int, skip: Set<String>, count: Int,
+              pool: Set<String>? = null): List<JSONObject> {
+        val ranked = recommended(c).filter { it.optInt("disliked") == 0 && (pool == null || it.getString("uri") in pool) }
         val all = songs(c)
         val now = all.find { it.getString("uri") == seed }
         val follows = after(c).optJSONObject(seed)
@@ -657,8 +669,10 @@ object Library {
         }.filter { it.first.getString("uri") !in skip && it.first.getString("uri") !in dropped }
             .sortedByDescending { it.second }.map { it.first }
 
-        val chosen = all.find { it.getString("uri") == anchor }
-        val lead = chosen?.let { language(it) }
+        // worked out once, because reading every lyric again for each place is slow
+        val languages = all.associate { it.getString("uri") to language(it) }
+        fun language(song: JSONObject) = languages[song.getString("uri")]
+        val lead = languages[anchor]
         if (tired != null) {
             if (tiredSince == null) tiredSince = anchor
             else if (tiredSince != anchor) tired = null
@@ -672,17 +686,19 @@ object Library {
             else -> natural
         }
 
-        // no more than two by the same artist at a time
-        val used = mutableMapOf<String, Int>()
         val left = scored.toMutableList()
+        val out = mutableListOf<JSONObject>()
+        // picks: no more than two by one artist. A shuffle plays everything, so it only keeps them apart.
+        fun roomFor(artist: String) = artist.isEmpty() ||
+            if (pool == null) out.count { it.optString("artist") == artist } < 2
+            else out.takeLast(2).none { it.optString("artist") == artist }
         fun take(wanted: (JSONObject) -> Boolean): JSONObject? {
-            val i = left.indexOfFirst { wanted(it) && (it.optString("artist").isEmpty() || (used[it.optString("artist")] ?: 0) < 2) }
-            if (i < 0) return null
-            return left.removeAt(i).also { used[it.optString("artist")] = (used[it.optString("artist")] ?: 0) + 1 }
+            var i = left.indexOfFirst { wanted(it) && roomFor(it.optString("artist")) }
+            if (i < 0 && pool != null) i = left.indexOfFirst(wanted)
+            return if (i < 0) null else left.removeAt(i)
         }
         fun fresh(song: JSONObject) = song.getString("uri") !in resting
 
-        val out = mutableListOf<JSONObject>()
         var due = 0.5
         for (position in 0 until queued + count) {
             due += if (lead == null) 0.0 else share(position)
@@ -696,6 +712,16 @@ object Library {
             (song ?: take { true })?.let { out.add(it) }
         }
         return out
+    }
+
+    /** `first`, then the other songs ordered by the same rules as the picks. */
+    fun mix(c: Context, songs: List<JSONObject>, first: JSONObject): List<JSONObject> {
+        val uri = first.getString("uri")
+        val pool = songs.map { it.getString("uri") }.toSet()
+        val rest = picks(c, uri, uri, 0, setOf(uri), pool.size, pool)
+        // anything disliked or taken out of the queue goes to the end
+        val placed = rest.map { it.getString("uri") }.toSet() + uri
+        return listOf(first) + rest + songs.filter { it.getString("uri") !in placed }.shuffled()
     }
 
     private fun skippingALot() = session.takeLast(6).count { it.third < 0 } >= 3

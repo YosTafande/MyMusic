@@ -33,6 +33,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashReport.watch(this)
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
@@ -66,6 +67,13 @@ class PlaybackService : MediaSessionService() {
                 handler.postDelayed(this, 200)
             }
         })
+        // the notification, widget or headset may start this without the app: bring the queue back
+        val (saved, at) = restoreQueue(this, Library.songs(this))
+        if (at >= 0 && saved.isNotEmpty()) {
+            player.setMediaItems(saved, at, Library.lastSong(this).second)
+            player.repeatMode = repeatFor(this)
+            player.prepare()
+        }
         val tidy = Runnable {
             if (running === player) {
                 topUp(this, player)
@@ -139,7 +147,10 @@ class PlaybackService : MediaSessionService() {
                 if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
                 .setDisplayName(if (liked) "Unlike" else "Like").setSessionCommand(like).build()))
         }
-        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+        // tapping the notification opens the app
+        val open = android.app.PendingIntent.getActivity(this, 0,
+            android.content.Intent(this, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
+        session = MediaSession.Builder(this, player).setSessionActivity(open).setCallback(object : MediaSession.Callback {
             override fun onConnect(s: MediaSession, c: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                 MediaSession.ConnectionResult.AcceptedResultBuilder(s).setAvailableSessionCommands(
                     MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(like).build()).build()
@@ -152,6 +163,14 @@ class PlaybackService : MediaSessionService() {
                         it.put("liked", 1 - it.optInt("liked")).put("adored", 0).put("disliked", 0))
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+
+            override fun onPlaybackResumption(s: MediaSession, c: MediaSession.ControllerInfo):
+                    ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val (items, from) = restoreQueue(this@PlaybackService, Library.songs(this@PlaybackService))
+                return if (from < 0 || items.isEmpty()) Futures.immediateFailedFuture(UnsupportedOperationException())
+                else Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items, from,
+                    Library.lastSong(this@PlaybackService).second))
             }
 
             override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>) =
@@ -170,6 +189,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+    /** Swiping the app away keeps the service, so the notification's buttons go on working. */
+    override fun onTaskRemoved(rootIntent: android.content.Intent?) {}
 
     override fun onDestroy() {
         likes?.let { getSharedPreferences("library", 0).unregisterOnSharedPreferenceChangeListener(it) }

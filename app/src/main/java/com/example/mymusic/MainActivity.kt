@@ -23,6 +23,7 @@ private var GREEN = Color.parseColor("#1DB954")
 
 class MainActivity : Activity() {
     private var player: MediaController? = null
+    private var connecting: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var source = listOf<JSONObject>()
     private var shown = listOf<JSONObject>()
     private var filter = ""
@@ -79,7 +80,7 @@ class MainActivity : Activity() {
         }
         val ready = covers[url]
         if (ready != null) view.setImageBitmap(ready) else view.setImageDrawable(icon("note", Color.GRAY))
-        if (url.isEmpty() || covers[url] != null) return
+        if (url.isEmpty() || covers[url] != null || loader.isShutdown) return
         loader.execute {
             // scrolled away before its turn: don't bother
             if (view.tag != url && view !== miniArt) return@execute
@@ -103,12 +104,18 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         hideUndo()
+        ticker.removeCallbacksAndMessages(null)
+        // left connected, it kept updating a screen that no longer exists
+        connecting?.let { MediaController.releaseFuture(it) }
+        player = null
         loader.shutdownNow()
         super.onDestroy()
     }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        CrashReport.watch(this)
+        CrashReport.offer(this)
         val look = getSharedPreferences("library", 0)
         GREEN = look.getInt("accent", GREEN)
         BG = look.getInt("bg", BG)
@@ -308,8 +315,10 @@ class MainActivity : Activity() {
         }
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         val future = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+        connecting = future
         future.addListener({
-            player = future.get()
+            if (isDestroyed || future.isCancelled) return@addListener
+            player = try { future.get() } catch (_: Exception) { return@addListener }
             player?.addListener(object : Player.Listener {
                 override fun onEvents(p: Player, events: Player.Events) = refresh()
             })
@@ -593,6 +602,23 @@ class MainActivity : Activity() {
         p.prepare()
         Library.wanted(this, listOf(song.getString("uri")))
         Toast.makeText(this, "Playing next", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Plays this song and carries straight on with picks that suit it. */
+    private fun startMix(song: JSONObject) {
+        val p = player ?: return
+        val uri = song.getString("uri")
+        val mine = p.upcoming().filter { it.by() == "you" && it.mediaId != uri }
+        val skip = mine.map { it.mediaId }.toSet() + uri
+        val picks = Library.picks(this, uri, uri, 0, skip, 10)
+        getSharedPreferences("library", 0).edit().putString("queueFrom", "your songs").apply()
+        p.shuffleModeEnabled = false
+        p.setMediaItems(listOf(songItem(song)) + mine + picks.map { songItem(it, "auto") }, 0, 0)
+        p.repeatMode = repeatFor(this)
+        p.prepare()
+        p.play()
+        Toast.makeText(this, if (autoplay(this)) "Mix started" else "Mix started. Turn on Autoplay to keep it going",
+            Toast.LENGTH_SHORT).show()
     }
 
     private fun addToQueue(songs: List<JSONObject>) {
@@ -1283,23 +1309,18 @@ class MainActivity : Activity() {
 
     private var queue = listOf<JSONObject>()
 
-    /** The given songs in the order the recommendation system ranks them. */
-    private fun ranked(songs: List<JSONObject>): List<JSONObject> {
-        val wanted = songs.map { it.getString("uri") }.toSet()
-        return Library.recommended(this).filter { it.getString("uri") in wanted }
-    }
-
     private fun play(start: Int, from: String? = openPlaylist) {
         queue = shown
         val first = queue[start]
         val smart = Library.smart(this)
-        val order = if (smart) listOf(first) + ranked(queue).filter { it.getString("uri") != first.getString("uri") } else queue
+        val order = if (smart) Library.mix(this, queue, first) else queue
         begin(order, if (smart) 0 else start, from)
     }
 
     private fun playShuffled(songs: List<JSONObject>) {
+        if (songs.isEmpty()) return
         queue = songs
-        begin(songs.shuffled(), 0, openPlaylist)
+        begin(Library.mix(this, songs, songs.random()), 0, openPlaylist)
     }
 
     private fun begin(order: List<JSONObject>, start: Int, from: String?) {
@@ -1341,13 +1362,13 @@ class MainActivity : Activity() {
         val id = p.currentMediaItem?.mediaId ?: return
         val from = queue.ifEmpty { Library.songs(this) }
         val at = from.indexOfFirst { it.getString("uri") == id }
-        val next = if (on) ranked(from) else from.drop(at + 1) + from.take(maxOf(at, 0))
+        val next = if (on) Library.mix(this, from, current() ?: return) else from.drop(at + 1) + from.take(maxOf(at, 0))
         p.shuffleModeEnabled = false
         val mine = p.upcoming().filter { it.by() == "you" }
         val skip = mine.map { it.mediaId }.toSet() + id
         p.replaceMediaItems(p.currentMediaItemIndex + 1, p.mediaItemCount,
             mine + next.filter { it.getString("uri") !in skip }.map { songItem(it) })
-        Toast.makeText(this, if (on) "Smart shuffle: ordered by your taste" else "Shuffle off", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (on) "Smart shuffle: follows this song's mood and language" else "Shuffle off", Toast.LENGTH_SHORT).show()
     }
 
     private fun current(): JSONObject? {
@@ -1384,7 +1405,7 @@ class MainActivity : Activity() {
         val uris = if (clip != null) List(clip.itemCount) { clip.getItemAt(it).uri } else listOfNotNull(data.data)
         Toast.makeText(this, "Matching ${uris.size} song(s)…", Toast.LENGTH_LONG).show()
         thread {
-            for (uri in uris) {
+            for (uri in uris) try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (Library.songs(this).any { it.getString("uri") == uri.toString() }) continue
                 val song = Library.read(this, uri)
@@ -1394,6 +1415,8 @@ class MainActivity : Activity() {
                 Library.save(this, song)
                 runOnUiThread { show(library()) }
                 Thread.sleep(3000) // stay within the iTunes rate limit
+            } catch (e: Exception) {
+                android.util.Log.w("Add", "couldn't add a song", e)
             }
         }
     }
@@ -1430,6 +1453,7 @@ class MainActivity : Activity() {
             val s = fresh()
             Library.save(this, s.put(key, 1 - s.optInt(key)).put("disliked", 0))
         }
+        row("shuffle", "Start a mix from this song") { startMix(fresh()) }
         row("next", "Play next") { playNext(song) }
         row("playlist", "Add to queue") { addToQueue(listOf(song)) }
         row("heart", if (song.optInt("liked") == 1) "Unlike" else "Like") { flag("liked") }
@@ -1442,13 +1466,7 @@ class MainActivity : Activity() {
         row("lyrics", "Edit or search lyrics") { editLyrics(fresh()) }
         row("lyrics", "Share lyrics card") { lyricsCard(fresh()) }
         val vibe = Library.vibeName(song)
-        row("note", if (vibe.isEmpty()) "Set mood" else "Mood: $vibe") {
-            sheet("Mood of this song", (Library.vibes.map { it.second } + "Not set").toTypedArray()) { i ->
-                val s = fresh()
-                if (i < Library.vibes.size) s.put("vibe", Library.vibes[i].first) else s.remove("vibe")
-                Library.save(this, s)
-            }
-        }
+        row("note", if (vibe.isEmpty()) "Set mood" else "Mood: $vibe") { pickVibe(::fresh) }
         row("note", "Change genre") {
             val input = EditText(this).apply { setText(song.optString("genre")) }
             AlertDialog.Builder(this).setTitle("Genre").setView(input).setPositiveButton("Save") { _, _ ->
@@ -1471,6 +1489,34 @@ class MainActivity : Activity() {
             setGravity(Gravity.BOTTOM); setLayout(-1, -2)
         }
         sheet.show()
+    }
+
+    private fun pickVibe(fresh: () -> JSONObject) {
+        val own = Library.ownVibes(this)
+        val saved = Library.vibes.map { it.first } + own
+        val names = Library.vibes.map { it.second } + own
+        fun set(value: String?) {
+            val song = fresh()
+            if (value == null) song.remove("vibe") else song.put("vibe", value)
+            Library.save(this, song)
+        }
+        sheet("Mood of this song", (names + "Not set" + "+ New mood").toTypedArray()) { i ->
+            if (i < saved.size) set(saved[i]) else if (i == saved.size) set(null) else {
+                val input = EditText(this).apply { hint = "Mood name"; setSingleLine() }
+                AlertDialog.Builder(this).setTitle("New mood").setView(input).setNegativeButton("Cancel", null)
+                    .setPositiveButton("Create") { _, _ ->
+                        val name = input.text.toString().trim()
+                        // single letters are how the built-in moods are saved
+                        if (name.length < 2) Toast.makeText(this, "Use at least 2 letters", Toast.LENGTH_SHORT).show()
+                        else {
+                            val built = Library.vibes.find { it.second.equals(name, true) }?.first
+                            val existing = own.find { it.equals(name, true) }
+                            if (built == null && existing == null) Library.addVibes(this, listOf(name))
+                            set(built ?: existing ?: name)
+                        }
+                    }.show()
+            }
+        }
     }
 
     private fun fix(song: JSONObject) {

@@ -167,6 +167,7 @@ private fun Activity.writeBackup(target: Uri) {
     }
     val all = JSONObject().put("songs", songs).put("playlists", Library.playlists(this))
         .put("log", store(this).getString("log", "[]"))
+        .put("vibes", JSONArray(Library.ownVibes(this)))
     contentResolver.openOutputStream(target, "wt")!!.use { it.write(all.toString().toByteArray()) }
 }
 
@@ -258,6 +259,7 @@ fun Activity.handleTool(request: Int, data: Uri, changed: () -> Unit) {
                         lists.put(name, JSONArray((0 until a.length()).mapNotNull { moved[a.getString(it)] }))
                     }
                     Library.savePlaylists(this, lists)
+                    all.optJSONArray("vibes")?.let { a -> Library.addVibes(this, List(a.length()) { a.getString(it) }) }
                     var log = all.optString("log", "[]")
                     for ((from, to) in moved) log = log.replace(JSONObject.quote(from), JSONObject.quote(to))
                     store(this).edit().putString("log", log).apply()
