@@ -41,14 +41,11 @@ class PlaybackService : MediaSessionService() {
             .build()
         running = player
         player.addListener(object : Player.Listener {
-            private var retried = ""
+            // say what stopped it, or a song that won't start just looks frozen
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                val id = player.currentMediaItem?.mediaId ?: return
-                if (!id.startsWith("mm://")) return
-                if (retried != id) { retried = id; player.prepare(); return }
-                android.widget.Toast.makeText(this@PlaybackService, "Track unavailable. Is it downloaded?",
-                    android.widget.Toast.LENGTH_SHORT).show()
-                if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare() }
+                android.widget.Toast.makeText(this@PlaybackService,
+                    "Can't play: ${error.errorCodeName}\n${error.cause?.message ?: ""}".take(200),
+                    android.widget.Toast.LENGTH_LONG).show()
             }
         })
         val sessionId = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).generateAudioSessionId()

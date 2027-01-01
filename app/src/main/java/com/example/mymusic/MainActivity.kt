@@ -925,7 +925,15 @@ class MainActivity : Activity() {
     }
 
 
-    private fun toggle() { player?.let { if (it.isPlaying) it.pause() else it.play() } }
+    private fun toggle() {
+        player?.let {
+            if (it.isPlaying) it.pause() else {
+                // after an error the player has to be made ready again
+                if (it.playbackState == Player.STATE_IDLE) it.prepare()
+                it.play()
+            }
+        }
+    }
 
     private fun refresh() {
         val song = current()
