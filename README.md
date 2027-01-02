@@ -33,6 +33,11 @@ Android 8.0 or newer · No account · No ads
 - Hold a song to select several at once.
 - Deleting a song only removes it from the app. The file stays on your phone.
 
+### ✨ Discover
+- Suggests songs you don't have, by artists like the ones you listen to (from Deezer).
+- Plays them in full in YouTube's own player with your own free API key, or opens YouTube Music.
+- Needs internet. YouTube may show ads, and the video stops when you leave the screen.
+
 ### ▶️ Playing
 - Background playback with notification, lock screen and Bluetooth controls, plus a like button.
 - Waveform timeline, resume where you left off, and a home screen widget.
