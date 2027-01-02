@@ -1,7 +1,6 @@
 package com.example.mymusic
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -9,10 +8,12 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.widget.EditText
+import android.webkit.WebViewClient
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,8 +26,8 @@ import kotlin.concurrent.thread
 
 /*
  * Songs you don't have yet, by artists like the ones you listen to.
- * Suggestions come from Deezer. Full songs play in YouTube's own player, which has to stay
- * visible: nothing is downloaded, and it stops when you leave.
+ * Suggestions come from Deezer. Full songs play on YouTube's own site, shown inside the app:
+ * nothing is downloaded, and it stops when you leave.
  */
 
 private class Found(val title: String, val artist: String, val cover: String, val because: String, val arabic: Boolean) {
@@ -177,7 +178,6 @@ fun Activity.discover(playing: JSONObject?, pause: () -> Unit) {
     }
 
     top.addView(words("↻", 24f, accent()) { load() })
-    top.addView(words("YouTube key", 14f, Color.LTGRAY) { askKey() })
     top.addView(words("Done", 15f, accent()) { dialog.dismiss() })
     box.addView(top)
     box.addView(ScrollView(this).apply { addView(rows) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -186,105 +186,58 @@ fun Activity.discover(playing: JSONObject?, pause: () -> Unit) {
     load()
 }
 
-/** Your own free key, kept only on this phone and left out of backups. */
-private fun Activity.askKey(then: () -> Unit = {}) {
-    val input = EditText(this).apply { setText(store().getString("ytKey", "")); hint = "Paste your API key"; setSingleLine() }
-    AlertDialog.Builder(this).setTitle("YouTube API key")
-        .setMessage("Needed to play full songs here. It's free: open console.cloud.google.com, make a project, " +
-            "turn on \"YouTube Data API v3\", then Credentials > Create API key. It allows about 100 searches a day.")
-        .setView(input).setNegativeButton("Cancel", null)
-        .setPositiveButton("Save") { _, _ ->
-            store().edit().putString("ytKey", input.text.toString().trim()).apply()
-            then()
-        }.show()
+/** YouTube's own site, already searching for the song: tap a video and it plays. */
+private fun Activity.play(list: List<Found>, start: Int, pause: () -> Unit) {
+    if (start < 0) return
+    pause()
+    val (dialog, box) = page()
+    var at = start
+    val title = words("", 15f).apply { maxLines = 1 }
+    val web = WebView(this).apply {
+        setBackgroundColor(Color.BLACK)
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        webChromeClient = WebChromeClient()
+        webViewClient = object : WebViewClient() {
+            // stay on web pages: links that try to jump into another app are ignored
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                request.url.scheme != "https"
+        }
+    }
+    fun load() {
+        title.text = "${list[at].title}  ·  ${list[at].artist}"
+        web.loadUrl("https://m.youtube.com/results?search_query=" + Uri.encode(list[at].words))
+    }
+
+    val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    top.addView(words("⌄", 30f) { dialog.dismiss() })
+    top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+    box.addView(top)
+    box.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+    val buttons = LinearLayout(this)
+    fun button(name: String, onTap: () -> Unit) =
+        buttons.addView(words(name, 16f, accent(), onTap).apply { gravity = Gravity.CENTER; setPadding(0, px(14), 0, px(14)) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+    button("◀ Previous") { if (at > 0) { at--; load() } }
+    button("YouTube Music") { openInYouTube(list[at]); dialog.dismiss() }
+    button("Next ▶") { if (at < list.size - 1) { at++; load() } }
+    box.addView(buttons)
+    // the back button goes back a page before it leaves the video
+    dialog.setOnKeyListener { _, code, event ->
+        if (code == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && web.canGoBack()) { web.goBack(); true }
+        else false
+    }
+    dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    dialog.setOnDismissListener { video = null; web.loadUrl("about:blank"); web.destroy() }
+    video = dialog
+    dialog.show()
+    load()
 }
 
 private fun Activity.openInYouTube(song: Found) {
     val link = Uri.parse("https://music.youtube.com/search?q=" + Uri.encode(song.words))
     try { startActivity(Intent(Intent.ACTION_VIEW, link)) }
     catch (_: Exception) { Toast.makeText(this, "No app can open that", Toast.LENGTH_SHORT).show() }
-}
-
-// found videos are remembered while the app is open, to save searches
-private val videos = mutableMapOf<String, String>()
-
-private fun Activity.play(list: List<Found>, start: Int, pause: () -> Unit) {
-    if (start < 0) return
-    if (store().getString("ytKey", "").isNullOrEmpty()) {
-        AlertDialog.Builder(this).setTitle(list[start].title)
-            .setMessage("To play full songs inside the app, add a free YouTube key.")
-            .setPositiveButton("Add key") { _, _ -> askKey { if (!store().getString("ytKey", "").isNullOrEmpty()) play(list, start, pause) } }
-            .setNegativeButton("Open YouTube Music") { _, _ -> openInYouTube(list[start]) }
-            .show()
-        return
-    }
-    pause()
-    val (dialog, box) = page()
-    var at = start
-    val title = words("", 20f).apply { typeface = Typeface.DEFAULT_BOLD }
-    val artist = words("", 14f, Color.LTGRAY)
-    val status = words("", 14f, Color.GRAY)
-    val web = WebView(this).apply {
-        setBackgroundColor(Color.BLACK)
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = false
-        webChromeClient = WebChromeClient()
-    }
-
-    fun load() {
-        val song = list[at]
-        val mine = at
-        title.text = song.title
-        artist.text = song.artist
-        status.text = "Finding it…"
-        web.loadUrl("about:blank")
-        val key = store().getString("ytKey", "")!!
-        thread {
-            var problem = ""
-            val video = videos[song.id] ?: try {
-                val reply = json("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true" +
-                    "&maxResults=1&q=" + Uri.encode(song.words) + "&key=" + Uri.encode(key))
-                problem = reply.optJSONObject("error")?.optString("message") ?: ""
-                reply.items("items").firstOrNull()?.getJSONObject("id")?.getString("videoId")
-            } catch (_: Exception) { problem = "Couldn't connect"; null }
-            runOnUiThread {
-                if (mine != at || !dialog.isShowing) return@runOnUiThread
-                if (video == null) {
-                    status.text = if (problem.isEmpty()) "Not found on YouTube" else "YouTube said: ${problem.take(160)}"
-                    return@runOnUiThread
-                }
-                videos[song.id] = video
-                status.text = ""
-                // YouTube requires the app to say who it is, as the page's address
-                val app = "https://$packageName"
-                web.loadDataWithBaseURL(app, "<body style='margin:0;background:#000'><iframe width='100%' height='100%' " +
-                    "src='https://www.youtube.com/embed/$video?autoplay=1&playsinline=1&origin=$app' frameborder='0' " +
-                    "allow='autoplay; encrypted-media'></iframe></body>", "text/html", "utf-8", null)
-            }
-        }
-    }
-
-    box.addView(words("⌄", 30f) { dialog.dismiss() })
-    // YouTube's player must be at least 200 by 200, with nothing on top of it
-    val wide = resources.displayMetrics.widthPixels - px(28)
-    box.addView(web, LinearLayout.LayoutParams(-1, maxOf(px(220), wide * 9 / 16)))
-    box.addView(title)
-    box.addView(artist)
-    box.addView(status)
-    val buttons = LinearLayout(this)
-    fun button(name: String, onTap: () -> Unit) =
-        buttons.addView(words(name, 16f, accent(), onTap).apply { gravity = Gravity.CENTER; setPadding(0, px(16), 0, px(16)) },
-            LinearLayout.LayoutParams(0, -2, 1f))
-    button("◀ Previous") { if (at > 0) { at--; load() } }
-    button("YouTube Music") { openInYouTube(list[at]); dialog.dismiss() }
-    button("Next ▶") { if (at < list.size - 1) { at++; load() } }
-    box.addView(buttons)
-    dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    dialog.setOnDismissListener { video = null; web.loadUrl("about:blank"); web.destroy() }
-    video = dialog
-    dialog.show()
-    load()
 }
 
 private var video: Dialog? = null

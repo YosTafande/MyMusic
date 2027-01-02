@@ -35,7 +35,7 @@ Android 8.0 or newer · No account · No ads
 
 ### ✨ Discover
 - Suggests songs you don't have, by artists like the ones you listen to (from Deezer).
-- Plays them in full in YouTube's own player with your own free API key, or opens YouTube Music.
+- Opens YouTube inside the app, already searching for the song, or in YouTube Music. No account or key.
 - Needs internet. YouTube may show ads, and the video stops when you leave the screen.
 
 ### ▶️ Playing
