@@ -173,7 +173,6 @@ class MainActivity : Activity() {
             }
         })
         chips.addView(chip("Mixes") { mixes() })
-        chips.addView(chip("✨ Discover") { discover(current()) { player?.pause() } })
         chips.addView(chip("⚙ Settings") { toolsMenu() })
         val chipBar = HorizontalScrollView(this).apply { addView(chips) }
         root.addView(chipBar)
@@ -916,11 +915,6 @@ class MainActivity : Activity() {
         lastTap = if (second) "" else key
         lastTapAt = now
         return second
-    }
-
-    override fun onStop() {
-        closeVideo()
-        super.onStop()
     }
 
     override fun onResume() {
